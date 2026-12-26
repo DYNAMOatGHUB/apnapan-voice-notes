@@ -3,14 +3,17 @@
 Run:  python -m unittest discover tests
 """
 import base64
+import io
 import json
 import os
 import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -23,9 +26,27 @@ calls, fail = [], {}
 
 
 class FakeSarvam(BaseHTTPRequestHandler):
+    def do_GET(self):
+        calls.append((self.path, self.headers["api-subscription-key"]))
+        if self.path == "/letter.zip":
+            out = io.BytesIO()
+            with zipfile.ZipFile(out, "w") as z:
+                z.writestr("letter.md", "# Dear child\n\n**Come** home soon.")
+                z.writestr("manifest.json", "{}")
+            data = out.getvalue()
+        elif self.path.endswith("/status"):
+            statuses = fail.get("statuses", ["completed"])
+            data = json.dumps({"status": statuses.pop(0) if len(statuses) > 1 else statuses[0]}).encode()
+        else:
+            data = json.dumps({"url": sarvam.BASE_URL + "/letter.zip"}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_POST(self):
         raw = self.rfile.read(int(self.headers["Content-Length"]))
-        body = raw if self.path == "/speech-to-text" else json.loads(raw)
+        body = raw if self.path in ("/speech-to-text", "/doc-ai/v1/job/parse") else json.loads(raw)
         calls.append((self.path, body))
         status = 403 if self.headers["api-subscription-key"] != "good" else fail.get(self.path, 200)
         if status == 200 and self.path == "/text-to-speech" and body.get("speaker") in fail.get("speakers", ()):
@@ -33,6 +54,8 @@ class FakeSarvam(BaseHTTPRequestHandler):
         out = {"error": {"message": "nope"}} if status != 200 else {
             "/speech-to-text": {"transcript": "knee checkup on Monday", "language_code": "hi-IN"},
             "/translate": {"translated_text": "T:" + (body["input"] if isinstance(body, dict) and "input" in body else "")},
+            "/transliterate": {"transliterated_text": "namaste"},
+            "/doc-ai/v1/job/parse": {"job_id": "j1", "status": "pending"},
             "/text-to-speech": {"audios": [base64.b64encode(b"mp3").decode()]},
             "/v2/chat/completions": {"choices": [{"message": {"content": json.dumps(
                 {"summary": "Checkup on Monday.", "ask_next": ["How was the checkup?"], "ideas": ["Hi Nani"]})}}]},
@@ -106,7 +129,8 @@ class AppTest(unittest.TestCase):
         pid = self.ready()
         status, note = self.req(f"/api/people/{pid}/send", {"chunks": [base64.b64encode(b"RIFFwav").decode()]})
         self.assertEqual(status, 200, note)
-        self.assertEqual([c[0] for c in calls], ["/speech-to-text", "/translate", "/text-to-speech"])
+        self.assertEqual([c[0] for c in calls], ["/speech-to-text", "/translate", "/text-to-speech", "/transliterate"])
+        self.assertEqual(note["say"], "namaste")
         self.assertIn(b"saaras:v4", calls[0][1])
         self.assertIn(b"RIFFwav", calls[0][1])
         self.assertEqual(calls[1][1]["target_language_code"], "hi-IN")
@@ -136,7 +160,45 @@ class AppTest(unittest.TestCase):
         fail["speakers"] = ("ritu_hi_customer_warm",)
         status, _ = self.req(f"/api/people/{pid}/send", {"text": "Hello"})
         self.assertEqual(status, 200)
-        self.assertNotIn("speaker", calls[-1][1])
+        self.assertNotIn("speaker", [c for c in calls if c[0] == "/text-to-speech"][-1][1])
+
+    def test_note_is_kept_when_transliteration_fails(self):
+        pid = self.ready()
+        fail["/transliterate"] = 500
+        status, note = self.req(f"/api/people/{pid}/send", {"text": "Hello"})
+        self.assertEqual(status, 200)
+        self.assertTrue(note["audio"])
+        self.assertNotIn("say", note)
+
+    def test_language_without_voice_gets_text_only(self):
+        self.ready()
+        _, s = self.req("/api/people", {"name": "Dadi", "relation": "Grandmother", "language": "mai-IN"})
+        calls.clear()
+        status, note = self.req(f"/api/people/{s['people'][1]['id']}/send", {"text": "Hello"})
+        self.assertEqual(status, 200)
+        self.assertNotIn("audio", note)
+        self.assertEqual([c[0] for c in calls], ["/translate"])
+        self.assertEqual((calls[0][1]["model"], calls[0][1]["mode"]), ("sarvam-translate:v1", "formal"))
+
+    def test_letter_is_read_translated_and_followed_up(self):
+        pid = self.ready()
+        fail["statuses"] = ["pending", "completed"]
+        photo = base64.b64encode(b"\xff\xd8photo").decode()
+        with unittest.mock.patch("sarvam.time.sleep"):
+            status, note = self.req(f"/api/people/{pid}/letter", {"image": photo})
+        self.assertEqual(status, 200, note)
+        self.assertEqual(note["original"], "Dear child Come home soon.")
+        self.assertEqual(note["ask_next"], ["How was the checkup?"])
+        self.assertIn(("/letter.zip", None), calls)  # the key is not sent to the download link
+
+    def test_unreadable_letter_saves_nothing(self):
+        pid = self.ready()
+        fail["statuses"] = ["failed"]
+        status, out = self.req(f"/api/people/{pid}/letter", {"image": base64.b64encode(b"\xff\xd8x").decode()})
+        self.assertEqual(status, 502)
+        self.assertIn("sharper", out["error"])
+        self.assertEqual(self.req(f"/api/people/{pid}/letter", {"image": "QUJD"})[0], 400)
+        self.assertEqual(self.req("/api/state")[1]["people"][0]["notes"], [])
 
     def test_failed_send_saves_nothing(self):
         pid = self.ready()

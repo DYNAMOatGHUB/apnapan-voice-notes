@@ -33,8 +33,10 @@ async function api(path, body) {
   return data;
 }
 const languageName = (code) => state.languages[code];
-const languageSelect = (value) => el("select", { name: "language", required: true },
-  Object.entries(state.languages).map(([code, name]) => el("option", { value: code, selected: code === value }, name)));
+const speaks = (code) => state.voice_languages.includes(code);
+const languageSelect = (value, voiceOnly) => el("select", { name: "language", required: true },
+  Object.entries(state.languages).filter(([code]) => !voiceOnly || speaks(code)).map(([code, name]) =>
+    el("option", { value: code, selected: code === value }, speaks(code) ? name : `${name} (your messages go as text)`)));
 const daysSince = (t) => Math.floor((Date.now() / 1000 - t) / 86400);
 function when(t) {
   const d = daysSince(t);
@@ -76,6 +78,18 @@ async function blobToChunks(blob) {
   const mono = new Float32Array(audio.length);
   for (let c = 0; c < audio.numberOfChannels; c++) audio.getChannelData(c).forEach((s, i) => (mono[i] += s / audio.numberOfChannels));
   return toWavChunks(mono);
+}
+async function photoToJpeg(file) {
+  let image;
+  try {
+    image = await createImageBitmap(file);
+  } catch {
+    throw new Error("That photo could not be opened. Try a JPG or PNG.");
+  }
+  const scale = Math.min(1, 2400 / Math.max(image.width, image.height));
+  const canvas = el("canvas", { width: Math.round(image.width * scale), height: Math.round(image.height * scale) });
+  canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL("image/jpeg", 0.9).split(",")[1];
 }
 async function startRecording(kind) {
   if (rec || busy) return;
@@ -121,14 +135,17 @@ async function submit(kind, blob, text) {
   busy = kind;
   render();
   try {
-    const body = text ? { text } : { chunks: await blobToChunks(blob) };
+    const body = text ? { text } : kind === "letter" ? { image: await photoToJpeg(blob) } : { chunks: await blobToChunks(blob) };
     if (body.chunks && !body.chunks.length) throw new Error("That was too short. Tap the button, speak, then tap again.");
     const note = await api(`/api/people/${id}/${kind}`, body);
     ideas = [];
     state = await api("/api/state");
     busy = false;
     render();
-    if (note.audio && openId === id) document.querySelector(".note audio")?.play().catch(() => {});
+    if (openId !== id) return;
+    const card = document.querySelector(".note");
+    card.scrollIntoView({ block: "nearest" });
+    if (note.audio) card.querySelector("audio").play().catch(() => {});
   } catch (e) {
     busy = false;
     render();
@@ -136,6 +153,13 @@ async function submit(kind, blob, text) {
   }
 }
 async function share(note, p) {
+  if (!note.audio) {
+    if (navigator.share) {
+      try { return await navigator.share({ text: note.translated }); } catch (e) { if (e.name === "AbortError") return; }
+    }
+    await navigator.clipboard.writeText(note.translated);
+    return say("Copied. Paste it in WhatsApp to send it.");
+  }
   const blob = await (await fetch(`/audio/${note.audio}`)).blob();
   const file = new File([blob], `for-${p.name.replace(/[^\p{L}\p{N}]+/gu, "-")}.mp3`, { type: "audio/mpeg" });
   if (navigator.canShare?.({ files: [file] })) {
@@ -169,7 +193,7 @@ const keyScreen = () => formScreen("Connect Sarvam", el("span", {}, "Create an A
   "Check and save key", "/api/key");
 const profileScreen = () => formScreen("Tell us about you", "Speak in this language. Your family will hear you in theirs.",
   [el("label", {}, "Your name", el("input", { name: "name", required: true, maxLength: 60, value: state.profile?.name || "" })),
-   el("label", {}, "Language you speak", languageSelect(state.profile?.language || "en-IN")),
+   el("label", {}, "Language you speak", languageSelect(state.profile?.language || "en-IN", true)),
    el("label", {}, "Voice for your messages", el("select", { name: "voice" },
      ["Female", "Male"].map((v) => el("option", { value: v, selected: v === state.profile?.voice }, v))))],
   "Save", "/api/profile");
@@ -202,26 +226,30 @@ function homeScreen() {
 function noteCard(n, p) {
   const sent = n.kind === "sent";
   return el("article", { className: `note sheet ${n.kind}` },
-    el("div", { className: "who" }, el("span", {}, sent ? `You, in ${languageName(p.language)}` : p.name),
+    el("div", { className: "who" }, el("span", {}, sent ? `You, in ${languageName(p.language)}` : n.medium === "letter" ? `Letter from ${p.name}` : p.name),
       el("time", {}, new Date(n.at * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }))),
     el("p", { className: "main" }, n.translated),
     n.audio && el("audio", { controls: true, src: `/audio/${n.audio}` }),
+    n.say && el("p", { className: "say" }, el("strong", {}, "Say it yourself: "), n.say),
     n.original !== n.translated && el("p", { className: "soft" }, sent ? "You said: " : "In their words: ", n.original),
     n.warning && el("p", { className: "warn" }, n.warning),
-    n.audio && el("button", { className: "btn plain", onclick: () => share(n, p).catch((e) => say(e.message)) }, "Share voice note"));
+    sent && el("button", { className: "btn plain", onclick: () => share(n, p).catch((e) => say(e.message)) }, n.audio ? "Share voice note" : "Share message"));
 }
 function personView(p) {
-  const working = busy === "send" ? `Putting your words into ${languageName(p.language)}…` : busy === "receive" ? `Listening to ${p.name}'s note…` : "";
+  const working = busy === "send" ? `Putting your words into ${languageName(p.language)}…` : busy === "receive" ? `Listening to ${p.name}'s note…` : busy === "letter" ? `Reading ${p.name}'s letter. This can take a minute…` : "";
+  const [latest, ...earlier] = [...p.notes].reverse();
   const on = rec?.kind === "send", replyOn = rec?.kind === "receive";
   const picker = el("input", { type: "file", accept: "audio/*,.opus,.ogg,.m4a", hidden: true,
     onchange: (e) => e.target.files[0] && submit("receive", e.target.files[0]) });
+  const photo = el("input", { type: "file", accept: "image/*", hidden: true,
+    onchange: (e) => e.target.files[0] && submit("letter", e.target.files[0]) });
   return el("section", {},
     el("button", { className: "link", onclick: goHome }, "Back to family"),
     el("h1", {}, p.name),
     el("p", { className: "soft" }, `${p.relation}, speaks ${languageName(p.language)}`),
     el("div", { className: "sheet talk" },
       el("button", { className: "mic" + (on ? " on" : ""), disabled: !!busy || replyOn, onclick: () => (on ? stopRecording() : startRecording("send")) }, on ? "Stop and translate" : "Tap to speak"),
-      el("p", { id: on ? "clock" : "" }, working || (on ? "Listening." : `Speak ${languageName(state.profile.language)}. ${p.name} will hear ${languageName(p.language)}.`)),
+      el("p", { id: on ? "clock" : "" }, working || (on ? "Listening." : `Speak ${languageName(state.profile.language)}. ${p.name} will ${speaks(p.language) ? "hear" : "read"} ${languageName(p.language)}.`)),
       !busy && !rec && el("button", { className: "link", onclick: async (e) => {
         e.target.disabled = true; e.target.textContent = "Thinking of ideas…";
         try { ideas = (await api(`/api/people/${p.id}/suggest`, {})).ideas; } catch (err) { say(err.message); }
@@ -229,18 +257,20 @@ function personView(p) {
       } }, "Not sure what to say?"),
       ideas.length && !busy && !rec ? el("div", { className: "ideas" }, el("span", { className: "soft" }, "Say one yourself, or tap to send it as written."),
         ideas.map((i) => el("button", { onclick: () => submit("send", null, i) }, i))) : null),
+    latest && el("div", { className: "latest" }, noteCard(latest, p)),
     el("h2", {}, `Got a reply from ${p.name}?`),
     replyOn && el("p", { id: "clock" }, "Listening."),
     el("div", { className: "row" },
       el("button", { className: "btn", disabled: !!busy || !!rec, onclick: () => picker.click() }, "Choose voice note"), picker,
-      el("button", { className: "btn plain", disabled: !!busy || on, onclick: () => (replyOn ? stopRecording() : startRecording("receive")) }, replyOn ? "Stop and translate" : "Record it here")),
+      el("button", { className: "btn plain", disabled: !!busy || on, onclick: () => (replyOn ? stopRecording() : startRecording("receive")) }, replyOn ? "Stop and translate" : "Record it here"),
+      el("button", { className: "btn plain", disabled: !!busy || !!rec, onclick: () => photo.click() }, "Read a letter"), photo),
     p.ask_next.length ? [el("h2", {}, "Ask next time"), el("ul", { className: "asks" }, p.ask_next.map((q) =>
       el("li", {}, q.text, el("button", { disabled: !!busy || !!rec, onclick: () => send(`/api/people/${p.id}/asked`, { item: q.id }) }, "Asked"))))] : null,
     el("h2", {}, "Stay in touch"),
     el("div", { className: "row" },
       p.phone && el("a", { className: "btn", href: `tel:${p.phone}` }, `Call ${p.name}`),
       el("button", { className: "btn plain", disabled: !!busy || !!rec, onclick: async () => { if (await send(`/api/people/${p.id}/called`, {})) say(`Call with ${p.name} noted.`); } }, "We talked today")),
-    p.notes.length ? [el("h2", {}, "Voice notes"), [...p.notes].reverse().map((n) => noteCard(n, p))] : null,
+    earlier.length ? [el("h2", {}, "Earlier"), earlier.map((n) => noteCard(n, p))] : null,
     el("button", { className: "link", disabled: !!busy || !!rec, onclick: (e) => {
       if (e.target.dataset.sure) { openId = null; return send(`/api/people/${p.id}/remove`, {}); }
       e.target.dataset.sure = "1"; e.target.textContent = `Tap again to delete ${p.name} and all their notes`;

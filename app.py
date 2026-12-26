@@ -3,7 +3,6 @@
 Run:  python app.py      then open http://localhost:8000
 """
 import base64
-import binascii
 import json
 import os
 import re
@@ -16,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import sarvam
-from sarvam import LANGUAGES, SarvamError
+from sarvam import LANGUAGES, VOICE_LANGUAGES, SarvamError
 
 ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("APNAPAN_DATA", ROOT / "data"))
@@ -87,8 +86,8 @@ def text_field(body, name, limit, required=True):
     return value[:limit]
 
 
-def language_field(body):
-    if body.get("language") not in LANGUAGES:
+def language_field(body, allowed=LANGUAGES):
+    if body.get("language") not in allowed:
         raise BadRequest("Choose a language from the list.")
     return body["language"]
 
@@ -102,7 +101,7 @@ def hear(key, body, language):
     for chunk in chunks:
         try:
             wav = base64.b64decode(chunk, validate=True)
-        except (binascii.Error, TypeError, ValueError) as e:
+        except (TypeError, ValueError) as e:
             raise BadRequest("That audio could not be read.") from e
         text, lang = sarvam.transcribe(key, wav, language)
         if text:
@@ -137,11 +136,18 @@ def send_note(pid, body):
     else:
         text, _ = hear(key, body, me["language"])
     translated = sarvam.translate(key, text, me["language"], person["language"], me["voice"])
-    audio = sarvam.speak(key, translated, person["language"], me["voice"])
-    name = uuid.uuid4().hex + ".mp3"
-    (DATA / "audio").mkdir(parents=True, exist_ok=True)
-    (DATA / "audio" / name).write_bytes(audio)
-    return add_note(pid, {"kind": "sent", "original": text, "translated": translated, "audio": name})
+    note = {"kind": "sent", "original": text, "translated": translated}
+    if person["language"] in VOICE_LANGUAGES:
+        audio = sarvam.speak(key, translated, person["language"], me["voice"])
+        note["audio"] = uuid.uuid4().hex + ".mp3"
+        (DATA / "audio").mkdir(parents=True, exist_ok=True)
+        (DATA / "audio" / note["audio"]).write_bytes(audio)
+        if person["language"] not in ("en-IN", me["language"]):
+            try:
+                note["say"] = sarvam.romanize(key, translated, person["language"])
+            except (SarvamError, KeyError) as e:  # an extra; the voice note matters more
+                print("Say it yourself failed:", e)
+    return add_note(pid, note)
 
 
 REPLY_SCHEMA = {
@@ -153,13 +159,33 @@ REPLY_SCHEMA = {
 def receive_note(pid, body):
     """Their voice, in their language -> my language, plus what to ask next time."""
     key, state = need_key(), load()
-    me, person = need_profile(state), find(state, pid)
+    person = find(state, pid)
     text, heard = hear(key, body, "unknown")
-    source = heard if heard in LANGUAGES else person["language"]
+    return understand(key, state, person, text, heard if heard in LANGUAGES else person["language"], "voice note")
+
+
+def receive_letter(pid, body):
+    """A photo of their letter -> my language, plus what to ask next time."""
+    key, state = need_key(), load()
+    person = find(state, pid)
+    try:
+        image = base64.b64decode(body.get("image") or "", validate=True)
+    except (TypeError, ValueError) as e:
+        raise BadRequest("That photo could not be read.") from e
+    if not image.startswith(b"\xff\xd8"):
+        raise BadRequest("Choose a photo of the letter.")
+    text = sarvam.read_letter(key, image, person["language"])
+    if not text:
+        raise BadRequest("No writing was found in that photo. Try a sharper, well-lit one.")
+    return understand(key, state, person, text[:6000], person["language"], "letter")
+
+
+def understand(key, state, person, text, source, medium):
+    me = need_profile(state)
     translated = sarvam.translate(key, text, source, me["language"])
-    note = {"kind": "received", "original": text, "translated": translated, "ask_next": []}
+    note = {"kind": "received", "medium": medium, "original": text, "translated": translated, "ask_next": []}
     system = (
-        "You help someone stay close to their family. You get a voice note that a relative sent them. "
+        f"You help someone stay close to their family. You get a {medium} that a relative sent them. "
         f"Write in {LANGUAGES[me['language']]}. 'summary': one short plain sentence on what the relative said. "
         "'ask_next': up to 3 short questions to ask the relative on the next call, each about something "
         "specific they mentioned, such as health, an event, a plan or a person. Use only facts in the note. "
@@ -172,7 +198,7 @@ def receive_note(pid, body):
     except (SarvamError, KeyError, TypeError) as e:
         print("Follow-up questions failed:", e)
         note["warning"] = "The note was translated, but follow-up questions could not be made this time."
-    return add_note(pid, note)
+    return add_note(person["id"], note)
 
 
 def suggest(pid):
@@ -198,7 +224,8 @@ def suggest(pid):
 
 def public_state():
     state = load()
-    return {**state, "has_key": bool(api_key()), "languages": LANGUAGES}
+    return {**state, "has_key": bool(api_key()),
+            "languages": LANGUAGES, "voice_languages": list(VOICE_LANGUAGES)}
 
 
 def save_key(body):
@@ -213,7 +240,8 @@ def save_key(body):
 def save_profile(body):
     with lock:
         state = load()
-        state["profile"] = {"name": text_field(body, "name", 60), "language": language_field(body),
+        state["profile"] = {"name": text_field(body, "name", 60),
+                            "language": language_field(body, VOICE_LANGUAGES),
                             "voice": "Male" if body.get("voice") == "Male" else "Female"}
         save(state)
     return public_state()
@@ -259,7 +287,7 @@ def route(path, body):
         return save_profile(body)
     if path == "/api/people":
         return add_person(body)
-    match = re.fullmatch(r"/api/people/(\w+)/(send|receive|suggest|called|remove|asked)", path)
+    match = re.fullmatch(r"/api/people/(\w+)/(send|receive|letter|suggest|called|remove|asked)", path)
     if not match:
         return None
     pid, action = match.groups()
@@ -267,6 +295,8 @@ def route(path, body):
         return send_note(pid, body)
     if action == "receive":
         return receive_note(pid, body)
+    if action == "letter":
+        return receive_letter(pid, body)
     if action == "suggest":
         return suggest(pid)
     return change_person(pid, action, body.get("item"))
