@@ -1,0 +1,51 @@
+/* Look: the blue Indian inland letter card. */
+:root{--paper:#cfe3f1;--sheet:#eaf4fb;--ink:#16325c;--soft:#48638a;--line:#8fb2d1;--stamp:#b3261e;--white:#fff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:400 18px/1.5 "Anek Latin","Anek Devanagari","Anek Tamil","Anek Telugu","Anek Bangla","Anek Gujarati","Anek Gurmukhi","Anek Kannada","Anek Malayalam","Anek Odia","Nirmala UI",system-ui,sans-serif}
+header,main{max-width:680px;margin:0 auto;padding:0 20px}
+header{display:flex;align-items:baseline;justify-content:space-between;gap:16px;padding-top:22px;padding-bottom:12px;border-bottom:2px solid var(--ink)}
+header span{color:var(--soft);font-size:16px}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+.brand{background:none;border:0;padding:0;font-size:28px;font-weight:750;line-height:1.1}
+main{padding-top:24px;padding-bottom:80px}
+h1{font-size:34px;line-height:1.12;font-weight:750;margin:0 0 8px;text-wrap:balance}
+h2{font-size:21px;font-weight:600;margin:32px 0 10px}
+p{margin:0 0 12px}
+.soft{color:var(--soft)}
+a{color:inherit}
+:focus-visible{outline:3px solid var(--stamp);outline-offset:2px}
+.sheet{background:var(--sheet);border:1px solid var(--line);border-radius:4px;padding:18px}
+.btn{background:var(--ink);color:var(--white);border:1px solid var(--ink);border-radius:4px;padding:10px 18px;font-weight:600;text-decoration:none;display:inline-block;min-height:46px}
+.btn.plain{background:transparent;color:var(--ink)}
+.btn:disabled{opacity:.55;cursor:default}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+form{display:grid;gap:16px}
+label{display:grid;gap:4px;font-weight:600}
+label small{font-weight:400;color:var(--soft);font-size:16px}
+input,select{background:var(--white);border:1px solid var(--soft);border-radius:4px;padding:10px 12px;width:100%;min-height:46px;font-weight:400}
+.people{list-style:none;margin:20px 0;padding:0;display:grid;gap:12px}
+.person{width:100%;text-align:left;display:grid;grid-template-columns:1fr auto;gap:4px 16px;align-items:start}
+.person:hover{background:var(--white)}
+.person strong{font-size:22px;font-weight:600;line-height:1.2}
+.person .ask{grid-column:1/-1;border-top:1px dashed var(--line);padding-top:8px;margin-top:6px}
+.mark{color:var(--stamp);border:2px solid var(--stamp);border-radius:999px;padding:2px 12px;font-weight:600;font-size:16px;white-space:nowrap}
+.mark.ok{color:var(--soft);border-color:var(--line)}
+.talk{text-align:center;padding:26px 18px}
+.mic{width:116px;height:116px;border-radius:50%;border:0;background:var(--stamp);color:var(--white);font-weight:600;line-height:1.15}
+.mic.on{box-shadow:0 0 0 calc(var(--level,0)*26px + 6px) rgba(179,38,30,.25)}
+.mic:disabled{background:var(--soft);cursor:default}
+.talk p{margin:14px 0 0}
+.asks{list-style:none;padding:0;margin:0}
+.asks li{display:flex;gap:12px;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px dashed var(--line)}
+.asks button,.link{background:none;border:0;text-decoration:underline;padding:8px 0;white-space:nowrap}
+.note{margin-bottom:12px}
+.note.sent{background:var(--white)}
+.note .who{display:flex;justify-content:space-between;gap:12px;color:var(--soft);font-size:16px}
+.note .main{font-size:22px;line-height:1.4;margin:6px 0;overflow-wrap:anywhere}
+.note audio{width:100%;margin:8px 0}
+.warn{color:var(--stamp)}
+.ideas{display:grid;gap:8px;margin-top:14px;text-align:left}
+.ideas button{background:var(--white);border:1px solid var(--line);border-radius:4px;padding:12px;text-align:left}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--white);padding:12px 18px;border-radius:4px;width:max-content;max-width:calc(100vw - 32px)}
+@media(max-width:480px){header span{display:none}h1{font-size:29px}}
