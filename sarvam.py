@@ -8,6 +8,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+import wave
 import zipfile
 
 BASE_URL = os.environ.get("SARVAM_BASE_URL", "https://api.sarvam.ai")
@@ -16,6 +17,7 @@ TRANSLATE_MODEL = "mayura:v1"              # everyday style, 11 languages
 TRANSLATE_ALL_MODEL = "sarvam-translate:v1"  # formal style, all 22 languages
 TTS_MODEL = "bulbul:v4-flash"
 CHAT_MODEL = "sarvam-105b"
+DECIDE_MODEL = "sarvam-prism"
 
 # The languages Mayura, Bulbul and transliteration all support.
 VOICE_LANGUAGES = {
@@ -59,7 +61,7 @@ def _friendly(status, detail):
 
 
 def _call(path, key, body=None, content_type="application/json", timeout=60):
-    headers = {"api-subscription-key": key, "User-Agent": "apnapan/0.2"}
+    headers = {"api-subscription-key": key, "User-Agent": "apnapan/0.4"}
     if body is not None:
         headers["Content-Type"] = content_type
     req = urllib.request.Request(BASE_URL + path, data=body, headers=headers)
@@ -82,12 +84,12 @@ def _post_json(path, key, payload):
     return _call(path, key, json.dumps(payload).encode())
 
 
-def _post_file(path, key, fields, filename, mime, data):
+def _post_file(path, key, fields, filename, mime, data, field="file"):
     boundary = uuid.uuid4().hex
     body = b"".join(
         f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
         for k, v in fields.items())
-    body += (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+    body += (f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="{filename}"\r\n'
              f"Content-Type: {mime}\r\n\r\n").encode() + data + f"\r\n--{boundary}--\r\n".encode()
     return _call(path, key, body, f"multipart/form-data; boundary={boundary}")
 
@@ -120,6 +122,16 @@ def transcribe(key, wav, language="unknown"):
                      {"model": STT_MODEL, "mode": "transcribe", "language_code": language},
                      "note.wav", "audio/wav", wav)
     return res.get("transcript", "").strip(), res.get("language_code")
+
+
+def dictate(key, wav, language, names):
+    """What the speaker meant to say, without "um", repeats and false starts. Up to 30 seconds of audio."""
+    fields = {"language_code": "or-IN" if language == "od-IN" else language}  # Dictate's own code for Odia
+    # Names help only in the script of the text, and most people type names in English letters.
+    words = [{"word": name} for name in names if name.isascii() == (language == "en-IN")]
+    if words:
+        fields["vocabulary"] = json.dumps(words, ensure_ascii=False)
+    return (_post_file("/v2/dictate", key, fields, "note.wav", "audio/wav", wav).get("text") or "").strip()
 
 
 def translate(key, text, source, target, gender=None):
@@ -189,6 +201,46 @@ def speak(key, text, language, gender):
             res = _post_json("/text-to-speech", key, payload)
         audio += b"".join(base64.b64decode(a) for a in res["audios"])
     return audio
+
+
+def voice_sample(wav, shortest=5, longest=14):
+    """The start of a recording, as a sample of the speaker's voice. None if it is too short to copy."""
+    try:
+        with wave.open(io.BytesIO(wav)) as source:
+            if source.getnframes() < shortest * source.getframerate():
+                return None
+            params, frames = source.getparams(), source.readframes(longest * source.getframerate())
+    except (wave.Error, EOFError):
+        return None
+    out = io.BytesIO()
+    with wave.open(out, "wb") as sample:
+        sample.setparams(params)
+        sample.writeframes(frames)
+    return out.getvalue()
+
+
+def speak_as(key, text, language, sample):
+    """Text to speech in the voice heard in the sample. Returns MP3 bytes.
+
+    The sample goes along with each request, so no copy of the voice is saved on the Sarvam account.
+    """
+    audio = b""
+    for piece in split_text(text, 1000):
+        res = _post_file("/voices/clone", key,
+                         {"text": piece, "language_code": language, "output_audio_codec": "mp3",
+                          "remove_background_noise": "true"},
+                         "voice.wav", "audio/wav", sample, field="ref_audio")
+        audio += base64.b64decode(res["audio_b64"])
+    return audio
+
+
+def decide(key, state, question, yes, no):
+    """Ask Sarvam Prism a yes/no question. Returns the probability of yes, from 0 to 1."""
+    res = _post_json("/v2/systemone", key, {
+        "model": DECIDE_MODEL, "state": state,
+        "questions": {"answer": {"type": "noul", "instructions": question,
+                                 "criteria": {"true": yes, "false": no}}}})
+    return float(res["answers"]["answer"]["noul"])
 
 
 def chat_json(key, system, user, name, schema):

@@ -1,0 +1,18 @@
+# Puts a public demo of Apnapan on Render's free plan.
+# Open https://render.com/deploy?repo=https://github.com/DYNAMOatGHUB/apnapan-voice-notes
+services:
+  - type: web
+    name: apnapan
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: python --version
+    startCommand: python app.py
+    healthCheckPath: /
+    envVars:
+      - key: APNAPAN_PUBLIC
+        value: "1"
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: SARVAM_API_KEY
+        sync: false
