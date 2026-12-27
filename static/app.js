@@ -1,9 +1,12 @@
 const app = document.getElementById("app");
 const toast = document.getElementById("toast");
 let state, openId = null, rec = null, busy = false, ideas = [];
+let typed = null; // a message being typed, or null when the box is closed
 let live = null; // the turns of a live conversation, newest first
+let spoken = null; // what you just said, until you choose whose voice to send it in
 const MAX_SECONDS = 28; // Sarvam's speech-to-text takes up to 30 seconds per request
 const RATE = 16000;
+const OWN_VOICE_SECONDS = 5; // the shortest recording that Sarvam can copy a voice from
 
 // ---------- helpers ----------
 function el(tag, props = {}, ...kids) {
@@ -46,6 +49,7 @@ function when(t) {
 }
 const dueIn = (p) => (p.urgent ? -Infinity : p.last_contact ? p.every_days - (Date.now() / 1000 - p.last_contact) / 86400 : -999);
 const person = () => state.people.find((p) => p.id === openId);
+const ownVoice = (p) => state.profile.own_voice && speaks(p.language);
 
 // ---------- audio ----------
 function toWavChunks(samples) {
@@ -81,25 +85,30 @@ async function blobToChunks(blob) {
   for (let c = 0; c < audio.numberOfChannels; c++) audio.getChannelData(c).forEach((s, i) => (mono[i] += s / audio.numberOfChannels));
   return toWavChunks(mono);
 }
-async function photoToJpeg(file) {
+async function photoToJpeg(file, longest) {
   let image;
   try {
     image = await createImageBitmap(file);
   } catch {
     throw new Error("That photo could not be opened. Try a JPG or PNG.");
   }
-  const scale = Math.min(1, 2400 / Math.max(image.width, image.height));
+  const scale = Math.min(1, longest / Math.max(image.width, image.height));
   const canvas = el("canvas", { width: Math.round(image.width * scale), height: Math.round(image.height * scale) });
   canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
   return canvas.toDataURL("image/jpeg", 0.9).split(",")[1];
 }
 async function startRecording(kind) {
   if (rec || busy) return;
+  if (live) { // iPhones let a page play sound later only if it has played some during a tap
+    voice.src = SILENCE;
+    voice.play().catch(() => {});
+  }
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch {
-    return say("The microphone is blocked. Allow it from the icon in the address bar, then try again.");
+    if (kind === "send") typeInstead();
+    return say(`The microphone is blocked. Allow it from the icon in the address bar, ${kind === "send" ? "or type your message." : "then try again."}`);
   }
   const recorder = new MediaRecorder(stream), parts = [];
   const ctx = new AudioContext(), meter = ctx.createAnalyser(), data = new Uint8Array(256);
@@ -115,13 +124,14 @@ async function startRecording(kind) {
     if (!cancelled) (live ? liveTurn : submit)(kind, new Blob(parts, { type: recorder.mimeType }));
   };
   const timer = setInterval(() => {
-    const left = MAX_SECONDS - (Date.now() - started) / 1000;
+    const seconds = (Date.now() - started) / 1000, left = MAX_SECONDS - seconds;
     if (left <= 0) return recorder.state === "recording" && recorder.stop();
     meter.getByteTimeDomainData(data);
     const level = Math.max(...data.map((v) => Math.abs(v - 128))) / 128;
     document.querySelector(".mic.on")?.style.setProperty("--level", level.toFixed(2));
     const clock = document.getElementById("clock");
-    if (clock) clock.textContent = `Listening. ${Math.ceil(left)} seconds left.`;
+    if (clock) clock.textContent = kind === "send" && ownVoice(person()) && seconds < OWN_VOICE_SECONDS
+      ? `Listening. Your own voice needs ${OWN_VOICE_SECONDS} seconds or more.` : `Listening. ${Math.ceil(left)} seconds left.`;
   }, 100);
   rec = { recorder, kind };
   recorder.start();
@@ -137,12 +147,14 @@ async function submit(kind, blob, text, sample = false) {
   busy = kind;
   render();
   try {
-    const body = text ? { text } : kind === "letter" ? { image: await photoToJpeg(blob) } : { chunks: await blobToChunks(blob) };
+    const body = text ? { text } : blob.chunks ? blob : kind === "letter" || kind === "photo" ? { image: await photoToJpeg(blob, kind === "letter" ? 2400 : 1200) } : { chunks: await blobToChunks(blob) };
     if (body.chunks && !body.chunks.length) throw new Error("That was too short. Tap the button, speak, then tap again.");
     if (sample) body.sample = true;
     const note = await api(`/api/people/${id}/${kind}`, body);
     ideas = [];
+    if (text) typed = null;
     state = await api("/api/state");
+    spoken = kind === "send" && body.chunks && state.profile.own_voice === null ? body : null;
     busy = false;
     render();
     if (openId !== id) return;
@@ -156,6 +168,7 @@ async function submit(kind, blob, text, sample = false) {
   }
 }
 const voice = new Audio(); // speaks for you in a live conversation
+const SILENCE = `data:audio/wav;base64,${toWavChunks(new Float32Array(RATE / 4))[0]}`;
 function speak(turn) {
   voice.src = `data:audio/mpeg;base64,${turn.audio}`;
   voice.play().catch(() => say("Tap Play again to hear it."));
@@ -202,7 +215,7 @@ async function trySample(kind, which) {
   busy = kind;
   render();
   try {
-    const file = kind === "letter" ? await fetch("/sample-letter.jpg")
+    const file = kind !== "receive" ? await fetch(`/sample-${kind}.jpg`)
       : await fetch(`data:audio/mpeg;base64,${(await api(`/api/people/${id}/sample`, { which })).audio}`);
     const blob = await file.blob();
     if (openId === id) return submit(kind, blob, null, true);
@@ -238,14 +251,13 @@ async function share(note, p) {
 async function send(path, body) {
   try { state = await api(path, body); render(); return true; } catch (e) { say(e.message); return false; }
 }
-function formScreen(title, intro, fields, button, path) {
+function formScreen(title, intro, fields, button, path, after) {
   const submitBtn = el("button", { className: "btn" }, button);
-  return el("section", {}, el("h1", {}, title), el("p", { className: "soft" }, intro),
+  return el("section", {}, state.people.length ? el("button", { className: "link", onclick: render }, "Back") : null, el("h1", {}, title), el("p", { className: "soft" }, intro),
     el("form", { className: "sheet", onsubmit: async (e) => {
       e.preventDefault();
       submitBtn.disabled = true;
-      openId = null;
-      await send(path, Object.fromEntries(new FormData(e.target)));
+      if (await send(path, Object.fromEntries(new FormData(e.target)))) after?.();
       submitBtn.disabled = false;
     } }, fields, el("div", {}, submitBtn)));
 }
@@ -275,8 +287,16 @@ const personScreen = () => formScreen("Who do you want to stay close to?", "Star
      [[1, "Every day"], [3, "Every 3 days"], [7, "Every week"], [14, "Every 2 weeks"], [30, "Every month"]]
        .map(([v, t]) => el("option", { value: v, selected: v === 7 }, t)))),
    el("label", {}, el("span", {}, "Phone number ", el("small", {}, "(optional)")), el("input", { name: "phone", type: "tel", maxLength: 20 }))],
-  "Add to family", "/api/people");
+  "Add to family", "/api/people", () => openPerson(state.people.at(-1)));
 
+function openPerson(p) {
+  openId = p.id;
+  ideas = [];
+  typed = null;
+  spoken = null;
+  render();
+  scrollTo(0, 0);
+}
 function homeScreen() {
   const people = [...state.people].sort((a, b) => dueIn(a) - dueIn(b));
   const due = people.filter((p) => dueIn(p) <= 0);
@@ -284,7 +304,7 @@ function homeScreen() {
     : due[0].urgent ? `Call ${due[0].name} today` : `${due[0].name} would love to hear from you`;
   return el("section", {}, el("h1", {}, title),
     el("ul", { className: "people" }, people.map((p) => el("li", {},
-      el("button", { className: "person sheet", onclick: () => { openId = p.id; ideas = []; render(); scrollTo(0, 0); } },
+      el("button", { className: "person sheet", onclick: () => openPerson(p) },
         el("strong", {}, p.name),
         el("span", { className: "mark" + (p.urgent ? " urgent" : dueIn(p) > 0 ? " ok" : "") },
           p.urgent ? "Call today" : dueIn(p) > 0 ? "In touch" : "Time to talk"),
@@ -297,10 +317,12 @@ function homeScreen() {
 }
 function noteCard(n, p) {
   const sent = n.kind === "sent";
-  const from = n.kind === "call" ? `You talked with ${p.name}` : n.sample ? `Sample ${n.medium === "letter" ? "letter" : "reply"}` : n.medium === "letter" ? `Letter from ${p.name}` : p.name;
+  const what = { letter: "Letter", photo: "Photo" }[n.medium];
+  const from = n.kind === "call" ? `You talked with ${p.name}` : n.sample ? `Sample ${(what || "Reply").toLowerCase()}` : what ? `${what} from ${p.name}` : p.name;
   return el("article", { className: `note sheet ${n.kind}` },
-    el("div", { className: "who" }, el("span", {}, sent ? `You, in ${n.own_voice ? "your own voice" : languageName(p.language)}` : from),
+    el("div", { className: "who" }, el("span", {}, sent ? `You, in ${n.own_voice ? "your own voice" : languageName(n.language || p.language)}` : from),
       el("time", {}, new Date(n.at * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }))),
+    n.photo && el("img", { src: `/photos/${n.photo}`, alt: "" }),
     el("p", { className: "main" }, n.translated),
     n.urgent && p.urgent && el("div", { className: "row urgent" }, el("strong", { className: "warn" }, `This sounds important. Call ${p.name} today.`),
       p.phone && el("a", { className: "btn", href: `tel:${p.phone}` }, `Call ${p.name}`)),
@@ -311,45 +333,89 @@ function noteCard(n, p) {
     n.warning && el("p", { className: "warn" }, n.warning),
     sent && el("button", { className: "btn plain", onclick: () => share(n, p).catch((e) => say(e.message)) }, n.audio ? "Share voice note" : "Share message"));
 }
+function typeInstead() {
+  typed ??= "";
+  render();
+  document.querySelector("textarea")?.focus();
+}
+function typingBox(p) {
+  return el("form", { className: "typed", onsubmit: (e) => { e.preventDefault(); if (typed.trim()) submit("send", null, typed.trim()); } },
+    el("textarea", { "aria-label": `Your message to ${p.name}`, placeholder: `Write in ${languageName(state.profile.language)}`, rows: 3, maxLength: 500,
+      required: true, value: typed, oninput: (e) => { typed = e.target.value; } }),
+    el("button", { className: "btn" }, speaks(p.language) ? "Make a voice note" : "Translate"));
+}
+function voiceOffer(p) {
+  const long = spoken.chunks[0].length * 0.75 >= OWN_VOICE_SECONDS * RATE * 2; // base64 of 16-bit samples
+  const choose = (whose_voice, voice) => async () => {
+    const body = spoken;
+    spoken = null;
+    if (!(await send("/api/voice", { whose_voice, voice })) || whose_voice !== "own") return;
+    if (long) submit("send", body);
+    else say(`Now tap to speak, for ${OWN_VOICE_SECONDS} seconds or more.`);
+  };
+  return el("div", { className: "sheet offer" }, el("strong", {}, `Want ${p.name} to hear your own voice?`),
+    el("p", { className: "soft" }, long ? "Sarvam copies it from what you just said." : `Sarvam copies it from a recording of ${OWN_VOICE_SECONDS} seconds or more.`,
+      " Apnapan keeps the finished voice note, not your recording."),
+    el("div", { className: "row" },
+      el("button", { className: "btn", onclick: choose("own", "Female") }, "Yes, speaking as a woman"),
+      el("button", { className: "btn", onclick: choose("own", "Male") }, "Yes, speaking as a man"),
+      el("button", { className: "link", onclick: choose("standard") }, "No, keep this voice")));
+}
+function languageLine(p) {
+  const pick = (label, value, codes, change) => el("select", { "aria-label": label, onchange: (e) => {
+    spoken = null;
+    ideas = [];
+    send(`/api/people/${p.id}/languages`, { mine: state.profile.language, theirs: p.language, ...change(e.target.value) });
+  } }, codes.map((code) => el("option", { value: code, selected: code === value }, languageName(code))));
+  const all = Object.keys(state.languages);
+  return el("p", { className: "languages" },
+    el("span", {}, "You speak ", pick("Language you speak", state.profile.language, all.filter(speaks), (mine) => ({ mine }))), " ",
+    el("span", {}, `${p.name} ${speaks(p.language) ? "hears" : "reads"} `, pick(`Language for ${p.name}`, p.language, all, (theirs) => ({ theirs })),
+      ownVoice(p) ? " in your own voice" : ""));
+}
 function personView(p) {
-  const own = state.profile.own_voice && speaks(p.language);
+  const own = ownVoice(p), first = p.demo && !p.notes.length;
   const noReply = !p.notes.some((n) => n.kind === "received" && !n.sample);
   const sample = (text, kind, which) => el("button", { className: "link", onclick: () => trySample(kind, which) }, text);
-  const working = busy === "send" ? `Putting your words into ${languageName(p.language)}${own ? ", in your own voice" : ""}…` : busy === "receive" ? `Listening to ${p.name}'s note…` : busy === "letter" ? `Reading ${p.name}'s letter. This can take a minute…` : "";
+  const working = busy === "send" ? `Putting your words into ${languageName(p.language)}${own ? ", in your own voice" : ""}…` : busy === "receive" ? `Listening to ${p.name}'s note…` : busy === "letter" ? `Reading ${p.name}'s letter. This can take a minute…` : busy === "photo" ? `Looking at ${p.name}'s photo…` : "";
   const [latest, ...earlier] = [...p.notes].reverse();
   const on = rec?.kind === "send", replyOn = rec?.kind === "receive";
   const picker = el("input", { type: "file", accept: "audio/*,.opus,.ogg,.m4a", hidden: true,
     onchange: (e) => e.target.files[0] && submit("receive", e.target.files[0]) });
-  const photo = el("input", { type: "file", accept: "image/*", hidden: true,
-    onchange: (e) => e.target.files[0] && submit("letter", e.target.files[0]) });
+  const imageButton = (text, kind) => {
+    const input = el("input", { type: "file", accept: "image/*", hidden: true, onchange: (e) => e.target.files[0] && submit(kind, e.target.files[0]) });
+    return [el("button", { className: "btn plain", disabled: !!busy || !!rec, onclick: () => input.click() }, text), input];
+  };
   return el("section", {},
-    el("button", { className: "link", onclick: goHome }, "Back to family"),
-    el("h1", {}, p.name),
-    el("p", { className: "soft" }, `${p.relation}, speaks ${languageName(p.language)}`),
+    first ? [el("h1", {}, "Your voice, in their language"),
+      el("p", { className: "soft" }, `Try it with ${p.name}, a grandmother who speaks only ${languageName(p.language)}. Tap the button and say a sentence or two.`)]
+      : [el("button", { className: "link", onclick: goHome }, "Back to family"), el("h1", {}, p.name),
+        el("p", { className: "soft" }, `${p.relation}, speaks ${languageName(p.language)}`)],
     el("div", { className: "sheet talk" },
       el("button", { className: "mic" + (on ? " on" : ""), disabled: !!busy || replyOn, onclick: () => (on ? stopRecording() : startRecording("send")) }, on ? "Stop and translate" : "Tap to speak"),
-      el("p", { id: on ? "clock" : "" }, working || (on ? "Listening."
-        : own ? `Speak ${languageName(state.profile.language)} for 5 seconds or more. ${p.name} will hear ${languageName(p.language)} in your own voice.`
-        : `Speak ${languageName(state.profile.language)}. ${p.name} will ${speaks(p.language) ? "hear" : "read"} ${languageName(p.language)}.`)),
+      working || on ? el("p", { id: on ? "clock" : "" }, working || "Listening.") : languageLine(p),
+      own && !working && !on && el("p", { className: "soft" }, `Speak for ${OWN_VOICE_SECONDS} seconds or more.`),
       !busy && !rec && el("div", { className: "row links" },
         el("button", { className: "link", onclick: async (e) => {
           e.target.disabled = true; e.target.textContent = "Thinking of ideas…";
           try { ideas = (await api(`/api/people/${p.id}/suggest`, {})).ideas; } catch (err) { say(err.message); }
           if (openId === p.id && !rec && !busy) render();
         } }, "Not sure what to say?"),
-        !state.profile.own_voice && speaks(p.language) && el("button", { className: "link", onclick: () => show(profileScreen()) }, "Use my own voice")),
+        typed === null && el("button", { className: "link", onclick: typeInstead }, "Type it instead"),
+        state.profile.own_voice === false && speaks(p.language) && el("button", { className: "link", onclick: () => show(profileScreen()) }, "Use my own voice")),
+      typed !== null && !busy && !rec && typingBox(p),
       ideas.length && !busy && !rec ? el("div", { className: "ideas" }, el("span", { className: "soft" }, "Say one yourself, or tap to send it as written."),
         ideas.map((i) => el("button", { onclick: () => submit("send", null, i) }, i))) : null),
-    latest && el("div", { className: "latest" }, noteCard(latest, p)),
+    latest && el("div", { className: "latest" }, noteCard(latest, p), spoken && !busy && !rec && voiceOffer(p)),
     el("h2", {}, `Got a reply from ${p.name}?`),
     replyOn && el("p", { id: "clock" }, "Listening."),
     el("div", { className: "row" },
       el("button", { className: "btn", disabled: !!busy || !!rec, onclick: () => picker.click() }, "Choose voice note"), picker,
       el("button", { className: "btn plain", disabled: !!busy || on, onclick: () => (replyOn ? stopRecording() : startRecording("receive")) }, replyOn ? "Stop and translate" : "Record it here"),
-      el("button", { className: "btn plain", disabled: !!busy || !!rec, onclick: () => photo.click() }, "Read a letter"), photo),
-    noReply && !busy && !rec && speaks(p.language) && el("p", { className: "soft samples" }, "Nothing yet? Try ",
-      sample("a sample reply", "receive", "news"), p.language === "hi-IN" ? ", " : " or ", sample("an urgent one", "receive", "urgent"),
-      p.language === "hi-IN" && [" or ", sample("a sample letter", "letter")], "."),
+      imageButton("Read a letter", "letter"), imageButton("Ask about a photo", "photo")),
+    noReply && !busy && !rec && el("p", { className: "soft samples" }, "Nothing yet? Try ",
+      speaks(p.language) && [sample("a sample reply", "receive", "news"), ", ", sample("an urgent one", "receive", "urgent"), p.language === "hi-IN" ? ", " : " or "],
+      p.language === "hi-IN" && [sample("a sample letter", "letter"), " or "], sample("a sample photo", "photo"), "."),
     p.ask_next.length ? [el("h2", {}, "Ask next time"), el("ul", { className: "asks" }, p.ask_next.map((q) =>
       el("li", {}, q.text, el("button", { disabled: !!busy || !!rec, onclick: () => send(`/api/people/${p.id}/asked`, { item: q.id }) }, "Asked"))))] : null,
     el("h2", {}, "Talk together"),
@@ -359,7 +425,7 @@ function personView(p) {
       speaks(p.language) && p.language !== state.profile.language && el("button", { className: "btn plain", disabled: !!busy || !!rec, onclick: () => { live = []; render(); scrollTo(0, 0); } }, "Interpret for us"),
       el("button", { className: "btn plain", disabled: !!busy || !!rec, onclick: async () => { if (await send(`/api/people/${p.id}/called`, {})) say(`Call with ${p.name} noted.`); } }, "We talked today")),
     earlier.length ? [el("h2", {}, "Earlier"), earlier.map((n) => noteCard(n, p))] : null,
-    el("button", { className: "link", disabled: !!busy || !!rec, onclick: (e) => {
+    !first && el("button", { className: "link", disabled: !!busy || !!rec, onclick: (e) => {
       if (e.target.dataset.sure) { openId = null; return send(`/api/people/${p.id}/remove`, {}); }
       e.target.dataset.sure = "1"; e.target.textContent = `Tap again to delete ${p.name} and all their notes`;
     } }, `Remove ${p.name}`));
@@ -396,6 +462,10 @@ function render() {
   const p = person();
   show(p ? (live ? liveView(p) : personView(p)) : homeScreen());
 }
-function goHome() { stopRecording(true); voice.pause(); openId = live = null; if (state) render(); }
+function goHome() { stopRecording(true); voice.pause(); openId = live = spoken = null; if (state) render(); }
 document.getElementById("home").addEventListener("click", goHome);
-api("/api/state").then((s) => { state = s; render(); }).catch((e) => say(e.message));
+api("/api/state").then((s) => {
+  state = s;
+  openId = state.people.find((p) => p.demo && !p.notes.length)?.id ?? null; // a new visitor of the public demo
+  render();
+}).catch((e) => say(e.message));

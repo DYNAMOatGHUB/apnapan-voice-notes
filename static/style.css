@@ -5,7 +5,7 @@ body{margin:0;background:var(--paper);color:var(--ink);font:400 18px/1.5 "Anek L
 header,main,#demo{max-width:680px;margin:0 auto;padding:0 20px}
 header{display:flex;align-items:baseline;justify-content:space-between;gap:16px;padding-top:22px;padding-bottom:12px;border-bottom:2px solid var(--ink)}
 header span{color:var(--soft);font-size:16px}
-button,input,select{font:inherit;color:inherit}
+button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer}
 .brand{background:none;border:0;padding:0;font-size:28px;font-weight:750;line-height:1.1}
 main{padding-top:24px;padding-bottom:80px}
@@ -23,7 +23,7 @@ a{color:inherit}
 form{display:grid;gap:16px}
 label{display:grid;gap:4px;font-weight:600}
 label small{font-weight:400;color:var(--soft);font-size:16px}
-input,select{background:var(--white);border:1px solid var(--soft);border-radius:4px;padding:10px 12px;width:100%;min-height:46px;font-weight:400}
+input,select,textarea{background:var(--white);border:1px solid var(--soft);border-radius:4px;padding:10px 12px;width:100%;min-height:46px;font-weight:400}
 .people{list-style:none;margin:20px 0;padding:0;display:grid;gap:12px}
 .person{width:100%;text-align:left;display:grid;grid-template-columns:1fr auto;gap:4px 16px;align-items:start}
 .person:hover{background:var(--white)}
@@ -70,3 +70,9 @@ p .link{padding:0;white-space:normal;color:inherit}
 .turns p{margin:8px 0 0;color:var(--soft)}
 .row.end{margin-top:28px}
 .row.urgent{margin:8px 0 12px}
+.languages{display:flex;flex-wrap:wrap;justify-content:center;gap:8px 18px}
+.languages select{width:auto;max-width:100%;field-sizing:content;font-weight:600}
+.offer{margin-bottom:12px}
+.offer p{margin:4px 0 12px}
+.note img{display:block;max-width:100%;max-height:340px;border-radius:4px;margin:10px 0}
+.typed{gap:10px;margin-top:14px;justify-items:start}

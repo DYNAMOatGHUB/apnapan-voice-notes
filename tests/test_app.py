@@ -64,7 +64,8 @@ class FakeSarvam(BaseHTTPRequestHandler):
         is_file = self.headers["Content-Type"].startswith("multipart/")
         body = raw if is_file else json.loads(raw)
         calls.append((self.path, body))
-        status = 403 if self.headers["api-subscription-key"] != "good" else fail.get(self.path, 200)
+        model = body.get("model") if isinstance(body, dict) else None
+        status = 403 if self.headers["api-subscription-key"] != "good" else fail.get(model, fail.get(self.path, 200))
         if status == 200 and self.path == "/text-to-speech" and body.get("speaker") in fail.get("speakers", ()):
             status = 400
         out = {"error": {"message": "nope"}} if status != 200 else {
@@ -76,7 +77,8 @@ class FakeSarvam(BaseHTTPRequestHandler):
             "/v2/systemone": {"answers": {"answer": {"type": "noul", "noul": fail.get("urgent", 0.1)}}},
             "/doc-ai/v1/job/parse": {"job_id": "j1", "status": "pending"},
             "/text-to-speech": {"audios": [base64.b64encode(b"mp3").decode()]},
-            "/v2/chat/completions": {"choices": [{"message": {"content": json.dumps(
+            "/v2/chat/completions": {"choices": [{"message": {"content": fail.get("seen", "A kolam\n on the floor.")
+                if model == sarvam.OPEN_MODEL and "response_format" not in body else json.dumps(
                 {"summary": "Checkup on Monday.", "ask_next": ["How was the checkup?"], "ideas": ["Hi Nani"]})}}]},
         }[self.path]
         data = json.dumps(out).encode()
@@ -126,7 +128,7 @@ class AppTest(unittest.TestCase):
         try:
             with urllib.request.urlopen(request) as r:
                 raw = r.read()
-                return r.status, raw if path.startswith("/audio") else json.loads(raw)
+                return r.status, raw if path.startswith(("/audio", "/photos")) else json.loads(raw)
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
 
@@ -221,6 +223,19 @@ class AppTest(unittest.TestCase):
         _, s = self.req(f"/api/people/{pid}/asked", {"item": person["ask_next"][0]["id"]})
         self.assertEqual(s["people"][0]["ask_next"], [])
 
+    def test_another_model_steps_in_when_sarvam_105b_is_busy(self):
+        pid = self.ready()
+        fail["sarvam-105b"] = 429
+        self.assertEqual(self.req(f"/api/people/{pid}/suggest", {})[1], {"ideas": ["Hi Nani"]})
+        first, second = (body for path, body in calls)
+        self.assertEqual((first["model"], second["model"]), ("sarvam-105b", "gemma4"))
+        self.assertEqual((first["messages"], first["response_format"]), (second["messages"], second["response_format"]))
+        self.assertNotIn("reasoning_effort", second)
+        calls.clear()
+        fail["sarvam-105b"] = 402  # out of credits: another model would fail too
+        self.assertEqual(self.req(f"/api/people/{pid}/suggest", {})[0], 502)
+        self.assertEqual(len(calls), 1)
+
     def test_reply_is_kept_when_follow_ups_fail(self):
         pid = self.ready()
         fail["/v2/chat/completions"] = 503
@@ -264,6 +279,50 @@ class AppTest(unittest.TestCase):
         self.assertEqual(note["original"], "Dear child Come home soon.")
         self.assertEqual(note["ask_next"], ["How was the checkup?"])
         self.assertIn(("/letter.zip", None), calls)  # the key is not sent to the download link
+
+    def test_photo_is_described_and_kept_until_the_person_is_removed(self):
+        pid = self.ready()
+        self.req("/api/profile", {"name": "Asha", "language": "ta-IN", "voice": "Female", "whose_voice": "standard"})
+        status, note = self.req(f"/api/people/{pid}/photo", {"image": base64.b64encode(b"\xff\xd8photo").decode()})
+        self.assertEqual(status, 200, note)
+        self.assertEqual(paths(), ["/v2/chat/completions", "/translate", "/v2/chat/completions"])
+        self.assertEqual(calls[0][1]["model"], "gemma4")
+        self.assertTrue(calls[0][1]["messages"][0]["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,/9"))
+        self.assertEqual((calls[1][1]["input"], calls[1][1]["target_language_code"]), ("A kolam on the floor.", "ta-IN"))
+        self.assertEqual((note["medium"], note["ask_next"]), ("photo", ["How was the checkup?"]))
+        self.assertEqual(self.req("/photos/" + note["photo"]), (200, b"\xff\xd8photo"))
+        self.assertEqual(self.req("/audio/" + note["photo"])[0], 404)
+        self.req(f"/api/people/{pid}/remove", {})
+        self.assertEqual(self.req("/photos/" + note["photo"])[0], 404)
+        self.assertEqual(list((app.DATA / "photos").iterdir()), [])
+
+    def test_photo_that_fails_saves_nothing(self):
+        pid = self.ready()
+        photo = {"image": base64.b64encode(b"\xff\xd8photo").decode()}
+        for failure in ({"seen": ""}, {"/v2/chat/completions": 503}):
+            fail.clear()
+            fail.update(failure)
+            self.assertIn(self.req(f"/api/people/{pid}/photo", photo)[0], (400, 502))
+        self.assertEqual(self.req(f"/api/people/{pid}/photo", {"image": "QUJD"})[0], 400)
+        self.assertEqual(self.req("/api/state")[1]["people"][0]["notes"], [])
+        self.assertFalse((app.DATA / "photos").exists())
+
+    def test_audio_can_be_sent_in_parts_for_safari(self):
+        pid = self.ready()
+        name = self.req(f"/api/people/{pid}/send", {"text": "Hi"})[1]["audio"]
+        for asked, status, data, part in (
+                (None, 200, b"mp3", None), ("bytes=0-1", 206, b"mp", "bytes 0-1/3"), ("bytes=1-", 206, b"p3", "bytes 1-2/3"),
+                ("bytes=0-99", 206, b"mp3", "bytes 0-2/3"), ("bytes=9-", 200, b"mp3", None), ("bytes=x", 200, b"mp3", None)):
+            req = urllib.request.Request(f"{self.url}/audio/{name}", headers={"Range": asked} if asked else {})
+            with urllib.request.urlopen(req) as r:
+                self.assertEqual((r.status, r.read(), r.headers["Content-Range"]), (status, data, part), asked)
+                self.assertEqual(r.headers["Accept-Ranges"], "bytes")
+
+    def test_public_demo_visits_itself_to_stay_awake(self):
+        naps = iter([None, None])
+        with unittest.mock.patch("app.time.sleep", lambda s: next(naps)):
+            with self.assertRaises(StopIteration):
+                app.stay_awake(self.url + "/not-a-page")  # a failed visit must not stop the next one
 
     def test_unreadable_letter_saves_nothing(self):
         pid = self.ready()
@@ -383,9 +442,37 @@ class AppTest(unittest.TestCase):
         self.assertEqual(one("/audio/" + note["audio"])[0], 200)
         self.assertEqual(two("/audio/" + note["audio"])[0], 404)
         self.assertEqual(self.req("/audio/" + note["audio"])[0], 404)
-        self.assertEqual(two("/api/state")[1]["people"], [])
+        self.assertNotIn(note["id"], json.dumps(two("/api/state")[1]))
         self.assertEqual(two(f"/api/people/{pid}/send", {"text": "Hello"})[0], 400)
         self.assertFalse((app.DATA / "family.json").exists())
+
+    def test_public_visitors_can_speak_first_and_choose_a_voice_later(self):
+        self.go_public()
+        one = self.public_visitor()
+        state = one("/api/state")[1]
+        nani, = state["people"]
+        self.assertIsNone(state["profile"]["own_voice"])
+        _, note = one(f"/api/people/{nani['id']}/send", {"chunks": [wav(8)]})
+        self.assertNotIn("/voices/clone", paths())  # no voice is copied before they agree
+        self.assertNotIn("hint", note)
+        self.assertIn(b'[{"word": "Nani"}]', calls[0][1])  # they haven't given a name
+        self.assertEqual(one("/api/voice", {"whose_voice": "x"})[0], 400)
+        one("/api/voice", {"whose_voice": "own", "voice": "Male"})
+        calls.clear()
+        _, note = one(f"/api/people/{nani['id']}/send", {"chunks": [wav(8)]})
+        self.assertTrue(note["own_voice"])
+        self.assertEqual(dict(calls)["/translate"]["speaker_gender"], "Male")
+
+    def test_languages_can_be_changed(self):
+        pid = self.ready()
+        self.req(f"/api/people/{pid}/send", {"text": "Hello"})
+        _, s = self.req(f"/api/people/{pid}/languages", {"mine": "ta-IN", "theirs": "ur-IN"})
+        nani = s["people"][0]
+        self.assertEqual((s["profile"]["language"], nani["language"]), ("ta-IN", "ur-IN"))
+        self.assertEqual(nani["notes"][0]["language"], "hi-IN")
+        for mine, theirs in (("ur-IN", "hi-IN"), ("en-IN", "xx-IN"), (None, None)):  # Urdu has no voice yet
+            self.assertEqual(self.req(f"/api/people/{pid}/languages", {"mine": mine, "theirs": theirs})[0], 400)
+        self.assertEqual(self.req("/api/state")[1]["people"][0]["language"], "ur-IN")
 
     def test_public_demo_protects_the_key_and_the_credits(self):
         self.go_public()

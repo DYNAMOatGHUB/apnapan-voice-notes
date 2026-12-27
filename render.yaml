@@ -12,6 +12,8 @@ services:
     envVars:
       - key: APNAPAN_PUBLIC
         value: "1"
+      - key: APNAPAN_STAY_AWAKE
+        value: "1"
       - key: PYTHONUNBUFFERED
         value: "1"
       - key: SARVAM_API_KEY
