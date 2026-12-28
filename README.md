@@ -2,6 +2,8 @@
 
 Your voice, in their language. Apnapan helps you call family more, even when you and your grandmother don't share a language.
 
+**Try it: https://apnapan-qdir.onrender.com** (no sign-in, on a phone or a computer)
+
 Built for the Sarvam Year-End Hackathon, track: **Call Family More**.
 
 ![Four screens: a voice note in Hindi in your own voice, a reply marked as important, a live talk with two buttons, and the home screen saying "Call Nani today"](docs/screens.png)
@@ -18,7 +20,7 @@ Many of us grew up in one language while our grandparents speak another. Calls g
 2. **They reply** with a normal voice note, or a handwritten letter. You choose the file or photo, and read it in your language. If they send a picture, Apnapan says what it shows and what you could ask about it.
 3. **You talk live.** In the same room, or on a call with your phone on speaker, take turns: Apnapan says your words in their language and shows you theirs.
 4. **It remembers.** From a reply or a live talk, it picks out what to ask next time, such as "How did the knee checkup go?" On the next call, one tap asks it for you.
-5. **It tells you when to call.** If a reply mentions a fall, pain or loneliness, it says "Call Nani today". Otherwise, the person you haven't talked to for longest comes first.
+5. **It tells you when to call.** Grandparents say "I slipped, but don't worry" and change the subject. If a reply mentions a fall, an illness or loneliness, even in passing, Apnapan says "Call Nani today". Otherwise, the person you haven't talked to for longest comes first.
 6. **You can say it yourself.** Each message is also written in English letters, so you can learn to say it.
 
 Your relative needs no new app. If you have no reply yet, try the sample ones on each person's page. You can change the languages there too.
@@ -29,15 +31,14 @@ Your relative needs no new app. If you have no reply yet, try the sample ones on
 | --- | --- |
 | Your voice notes as clean text, with family names spelled right | Dictate (`/v2/dictate`) |
 | Their replies and live talks as text, with language detection | Saaras (`saaras:v4`) |
-| Everyday-style translation, 11 languages | Mayura (`mayura:v1`) |
-| Translation for the other 12 languages | Sarvam Translate (`sarvam-translate:v1`) |
+| Translation into respectful, everyday words without mixed-in English, 11 languages | Sarvam 105B (`sarvam-105b`) |
+| Checking that a translation says the same, and deciding if a reply needs a call today | Sarvam Prism (`sarvam-prism`) |
+| Translation for the other 12 languages, and a second opinion when Prism has doubts | Sarvam Translate (`sarvam-translate:v1`) |
+| Showing you what they will hear, translated back, and "Say it yourself" in English letters | Sarvam 105B |
 | Voice note in your own voice | Voice cloning (`/voices/clone`) |
-| Live talks, and voice notes in a standard voice | Bulbul (`bulbul:v4-flash`) |
-| "Say it yourself" in English letters | Transliterate |
+| Live talks, and voice notes in a standard voice, with voices made for each language | Bulbul (`bulbul:v4-flash`) |
 | Reading a photo of a letter | Document AI (`sarvam-vision-v1`) |
-| Deciding if a reply needs a call today | Sarvam Prism (`sarvam-prism`) |
-| Follow-up questions and message ideas | Sarvam 105B (`sarvam-105b`) |
-| Looking at a photo they sent, and stepping in when Sarvam 105B is busy | Token Factory (`gemma4`) |
+| Follow-up questions, message ideas, and looking at a photo they sent | Token Factory (`gemma4`) |
 
 **Languages.** Voice notes both ways: Bengali, English, Gujarati, Hindi, Kannada, Malayalam, Marathi, Odia, Punjabi, Tamil, Telugu. Relatives can also speak or write Assamese, Bodo, Dogri, Kashmiri, Konkani, Maithili, Manipuri, Nepali, Sanskrit, Santali, Sindhi or Urdu; your messages to them go as text.
 
@@ -61,14 +62,28 @@ Visitors can speak right away, to a made-up grandmother called Nani. Each visito
 ## How it works
 
 ```
-browser (records, converts to 16 kHz WAV, splits into 28 s pieces)
-   -> app.py (holds the key, saves to data/)
-      -> sarvam.py -> Dictate -> Mayura -> voice cloning or Bulbul, Transliterate   your note
-                   -> Saaras -> Mayura -> Prism, Sarvam 105B                        their reply
-                   -> Document AI -> Mayura -> Prism, Sarvam 105B                   their letter
-                   -> Gemma 4 on Token Factory -> Mayura -> Sarvam 105B             a photo they sent
-                   -> Saaras -> Mayura -> Bulbul, and Sarvam 105B at the end        a live talk
+browser (records, and makes the sound small enough to upload quickly on a slow connection)
+   -> app.py (holds the key, cuts long recordings into 28 s pieces, saves to data/)
+      -> sarvam.py -> Dictate -> translator -> voice cloning or Bulbul     your note
+                   -> Saaras -> translator -> Prism, Gemma 4               their reply
+                   -> Document AI -> translator -> Prism, Gemma 4          their letter
+                   -> Gemma 4                                              a photo they sent
+                   -> Saaras -> translator -> Bulbul, and Gemma 4 at the end   a live talk
+
+translator: Sarvam 105B -> Prism: "Does the translation say the same as the note?"
+            in doubt -> Sarvam 105B once more -> still in doubt -> Sarvam Translate
 ```
+
+A wrong day or a wrong dose matters more than a clumsy sentence, so every voice note is checked before anyone hears it. Prism compares the meaning, and code looks for lost numbers and words left in English. You also see the message translated back.
+
+## How well it works
+
+We sent 160 everyday notes through it with the real Sarvam: 16 notes about doses, flight times, money and pickles, each in 10 Indian languages. (28 December 2026)
+
+- Sarvam 105B's first translation passed the check 151 times. Eight more passed on the second try. One of those had turned "My exam is on Monday" into "Your paper is on Sunday". The last one went to Sarvam Translate.
+- A translation and its check usually take less than half a second together.
+- To test the check itself, we changed one detail of a note, such as a day, a dose or who does what, and kept the translation. Prism noticed 88 of 95 such mistakes. It can miss one, so read the message translated back before you share it.
+- For "Call today", we wrote 40 new replies in 9 languages. Prism noticed 19 of the 20 where someone plays a problem down, such as "I fell down the stairs yesterday, but don't worry". It marked 1 of the 20 ordinary ones by mistake: a back that hurt a little after gardening.
 
 ## Privacy and safety
 

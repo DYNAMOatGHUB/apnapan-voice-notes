@@ -26,9 +26,11 @@ function say(text) {
   say.t = setTimeout(() => (toast.hidden = true), 6000);
 }
 async function api(path, body) {
+  const file = body instanceof Blob; // a voice note or a photo
   let res;
   try {
-    res = await fetch(path, body && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    res = await fetch(path, body && { method: "POST", headers: { "Content-Type": file ? "application/octet-stream" : "application/json" },
+      body: file ? body : JSON.stringify(body) });
   } catch {
     throw new Error(["localhost", "127.0.0.1"].includes(location.hostname) ? "The app is not running. Start it again with: python app.py"
       : "The demo can't be reached. Check your internet connection and try again.");
@@ -52,27 +54,9 @@ const person = () => state.people.find((p) => p.id === openId);
 const ownVoice = (p) => state.profile.own_voice && speaks(p.language);
 
 // ---------- audio ----------
-function toWavChunks(samples) {
-  const size = MAX_SECONDS * RATE, chunks = [];
-  for (let i = 0; i < samples.length; i += size) {
-    const part = samples.subarray(i, i + size);
-    if (part.length < RATE / 4) continue;
-    const view = new DataView(new ArrayBuffer(44 + part.length * 2));
-    const str = (o, s) => [...s].forEach((c, j) => view.setUint8(o + j, c.charCodeAt(0)));
-    str(0, "RIFF"); view.setUint32(4, 36 + part.length * 2, true); str(8, "WAVEfmt ");
-    view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
-    view.setUint32(24, RATE, true); view.setUint32(28, RATE * 2, true);
-    view.setUint16(32, 2, true); view.setUint16(34, 16, true);
-    str(36, "data"); view.setUint32(40, part.length * 2, true);
-    part.forEach((s, j) => view.setInt16(44 + j * 2, Math.max(-1, Math.min(1, s)) * 32767, true));
-    const bytes = new Uint8Array(view.buffer);
-    let bin = "";
-    for (let j = 0; j < bytes.length; j += 32768) bin += String.fromCharCode(...bytes.subarray(j, j + 32768));
-    chunks.push(btoa(bin));
-  }
-  return chunks;
-}
-async function blobToChunks(blob) {
+// One byte for each sample, with finer steps for quiet sounds (μ-law). It is a third of the size of a WAV sent as text,
+// so a voice note uploads quickly on a slow connection.
+async function toSound(blob) {
   const ctx = new OfflineAudioContext(1, 1, RATE); // decoding also resamples to 16 kHz
   let audio;
   try {
@@ -81,9 +65,10 @@ async function blobToChunks(blob) {
     throw new Error("That file could not be read as audio. Try an MP3, M4A, WAV or WhatsApp voice note.");
   }
   if (audio.duration > state.minutes * 60) throw new Error(`That voice note is longer than ${state.minutes} minute${state.minutes > 1 ? "s" : ""}. Choose a shorter one.`);
+  if (audio.length < RATE / 4) throw new Error("That was too short. Tap the button, speak, then tap again.");
   const mono = new Float32Array(audio.length);
   for (let c = 0; c < audio.numberOfChannels; c++) audio.getChannelData(c).forEach((s, i) => (mono[i] += s / audio.numberOfChannels));
-  return toWavChunks(mono);
+  return new Blob([Uint8Array.from(mono, (s) => (s < 0 ? 128 : 0) + Math.round(127 * Math.log1p(255 * Math.min(Math.abs(s), 1)) / Math.log(256)))]);
 }
 async function photoToJpeg(file, longest) {
   let image;
@@ -95,7 +80,7 @@ async function photoToJpeg(file, longest) {
   const scale = Math.min(1, longest / Math.max(image.width, image.height));
   const canvas = el("canvas", { width: Math.round(image.width * scale), height: Math.round(image.height * scale) });
   canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL("image/jpeg", 0.9).split(",")[1];
+  return new Promise((done) => canvas.toBlob(done, "image/jpeg", 0.85));
 }
 async function startRecording(kind) {
   if (rec || busy) return;
@@ -142,19 +127,17 @@ function stopRecording(cancel) {
   rec.cancelled = cancel;
   rec.recorder.stop();
 }
-async function submit(kind, blob, text, sample = false) {
+async function submit(kind, blob, text, { sample, again } = {}) {
   const id = openId;
   busy = kind;
   render();
   try {
-    const body = text ? { text } : blob.chunks ? blob : kind === "letter" || kind === "photo" ? { image: await photoToJpeg(blob, kind === "letter" ? 2400 : 1200) } : { chunks: await blobToChunks(blob) };
-    if (body.chunks && !body.chunks.length) throw new Error("That was too short. Tap the button, speak, then tap again.");
-    if (sample) body.sample = true;
-    const note = await api(`/api/people/${id}/${kind}`, body);
+    const body = text ? { text } : kind === "letter" || kind === "photo" ? await photoToJpeg(blob, kind === "letter" ? 2400 : 1200) : again || await toSound(blob);
+    const note = await api(`/api/people/${id}/${kind}${sample ? "?sample=1" : ""}`, body);
     ideas = [];
     if (text) typed = null;
     state = await api("/api/state");
-    spoken = kind === "send" && body.chunks && state.profile.own_voice === null ? body : null;
+    spoken = kind === "send" && !text && state.profile.own_voice === null ? body : null;
     busy = false;
     render();
     if (openId !== id) return;
@@ -168,7 +151,7 @@ async function submit(kind, blob, text, sample = false) {
   }
 }
 const voice = new Audio(); // speaks for you in a live conversation
-const SILENCE = `data:audio/wav;base64,${toWavChunks(new Float32Array(RATE / 4))[0]}`;
+const SILENCE = `data:audio/wav;base64,UklGRqYMAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YYIMAAAA${"AAAA".repeat(1067)}`; // a tenth of a second
 function speak(turn) {
   voice.src = `data:audio/mpeg;base64,${turn.audio}`;
   voice.play().catch(() => say("Tap Play again to hear it."));
@@ -178,9 +161,7 @@ async function liveTurn(who, blob, question) {
   busy = who;
   render();
   try {
-    const body = question ? { who, text: question.text } : { who, chunks: await blobToChunks(blob) };
-    if (body.chunks && !body.chunks.length) throw new Error("That was too short. Tap the button, speak, then tap again.");
-    const turn = await api(`/api/people/${id}/live`, body);
+    const turn = await api(`/api/people/${id}/live?who=${who}`, question ? { text: question.text } : await toSound(blob));
     if (live === talk) {
       talk.unshift(turn);
       if (turn.audio) speak(turn);
@@ -218,7 +199,7 @@ async function trySample(kind, which) {
     const file = kind !== "receive" ? await fetch(`/sample-${kind}.jpg`)
       : await fetch(`data:audio/mpeg;base64,${(await api(`/api/people/${id}/sample`, { which })).audio}`);
     const blob = await file.blob();
-    if (openId === id) return submit(kind, blob, null, true);
+    if (openId === id) return submit(kind, blob, null, { sample: true });
     busy = false;
     render();
   } catch (e) {
@@ -297,6 +278,11 @@ function openPerson(p) {
   render();
   scrollTo(0, 0);
 }
+// The first question about the note that sounds urgent, or else about the latest one.
+function askFirst(p) {
+  const from = p.urgent ? p.notes.findLast((n) => n.urgent)?.at : p.ask_next.at(-1).from;
+  return p.ask_next.find((q) => q.from === from) || p.ask_next.at(-1);
+}
 function homeScreen() {
   const people = [...state.people].sort((a, b) => dueIn(a) - dueIn(b));
   const due = people.filter((p) => dueIn(p) <= 0);
@@ -310,7 +296,7 @@ function homeScreen() {
           p.urgent ? "Call today" : dueIn(p) > 0 ? "In touch" : "Time to talk"),
         el("span", { className: "soft" }, `${p.relation}, speaks ${languageName(p.language)}. `,
           p.last_contact ? `Last in touch ${when(p.last_contact)}.` : "Nothing sent yet."),
-        p.ask_next.length ? el("span", { className: "ask" }, `Ask: ${p.ask_next.at(-1).text}`) : null)))),
+        p.ask_next.length ? el("span", { className: "ask" }, `Ask: ${askFirst(p).text}`) : null)))),
     el("div", { className: "row" },
       el("button", { className: "btn", onclick: () => show(personScreen()) }, "Add someone"),
       el("button", { className: "btn plain", onclick: () => show(profileScreen()) }, "Your details")));
@@ -330,6 +316,7 @@ function noteCard(n, p) {
     n.hint && el("p", { className: "soft" }, n.hint),
     n.say && el("p", { className: "say" }, el("strong", {}, "Say it yourself: "), n.say),
     n.original !== n.translated && el("p", { className: "soft" }, sent ? "You said: " : "In their words: ", n.original),
+    n.back && el("p", { className: "soft" }, `${p.name} ${n.audio ? "hears" : "reads"}, translated back: `, n.back),
     n.warning && el("p", { className: "warn" }, n.warning),
     sent && el("button", { className: "btn plain", onclick: () => share(n, p).catch((e) => say(e.message)) }, n.audio ? "Share voice note" : "Share message"));
 }
@@ -345,12 +332,12 @@ function typingBox(p) {
     el("button", { className: "btn" }, speaks(p.language) ? "Make a voice note" : "Translate"));
 }
 function voiceOffer(p) {
-  const long = spoken.chunks[0].length * 0.75 >= OWN_VOICE_SECONDS * RATE * 2; // base64 of 16-bit samples
+  const long = spoken.size >= OWN_VOICE_SECONDS * RATE;
   const choose = (whose_voice, voice) => async () => {
     const body = spoken;
     spoken = null;
     if (!(await send("/api/voice", { whose_voice, voice })) || whose_voice !== "own") return;
-    if (long) submit("send", body);
+    if (long) submit("send", null, null, { again: body });
     else say(`Now tap to speak, for ${OWN_VOICE_SECONDS} seconds or more.`);
   };
   return el("div", { className: "sheet offer" }, el("strong", {}, `Want ${p.name} to hear your own voice?`),
@@ -362,16 +349,18 @@ function voiceOffer(p) {
       el("button", { className: "link", onclick: choose("standard") }, "No, keep this voice")));
 }
 function languageLine(p) {
-  const pick = (label, value, codes, change) => el("select", { "aria-label": label, onchange: (e) => {
+  const me = state.profile, names = Object.entries(state.languages);
+  const pick = (label, value, options, change) => el("select", { "aria-label": label, onchange: (e) => {
     spoken = null;
     ideas = [];
-    send(`/api/people/${p.id}/languages`, { mine: state.profile.language, theirs: p.language, ...change(e.target.value) });
-  } }, codes.map((code) => el("option", { value: code, selected: code === value }, languageName(code))));
-  const all = Object.keys(state.languages);
+    send(...change(e.target.value));
+  } }, options.map(([code, name]) => el("option", { value: code, selected: code === value }, name)));
+  const speakIn = (change) => [`/api/people/${p.id}/languages`, { mine: me.language, theirs: p.language, ...change }];
   return el("p", { className: "languages" },
-    el("span", {}, "You speak ", pick("Language you speak", state.profile.language, all.filter(speaks), (mine) => ({ mine }))), " ",
-    el("span", {}, `${p.name} ${speaks(p.language) ? "hears" : "reads"} `, pick(`Language for ${p.name}`, p.language, all, (theirs) => ({ theirs })),
-      ownVoice(p) ? " in your own voice" : ""));
+    el("span", {}, "You speak ", pick("Language you speak", me.language, names.filter(([code]) => speaks(code)), (mine) => speakIn({ mine }))), " ",
+    el("span", {}, `${p.name} ${speaks(p.language) ? "hears" : "reads"} `, pick(`Language for ${p.name}`, p.language, names, (theirs) => speakIn({ theirs }))), " ",
+    speaks(p.language) && el("span", {}, "in ", pick("Voice", me.own_voice ? "own" : me.voice, [["Female", "a woman's voice"], ["Male", "a man's voice"], ["own", "my own voice"]],
+      (choice) => ["/api/voice", choice === "own" ? { whose_voice: "own" } : { voice: choice, whose_voice: me.own_voice ? "standard" : undefined }])));
 }
 function personView(p) {
   const own = ownVoice(p), first = p.demo && !p.notes.length;
@@ -401,8 +390,7 @@ function personView(p) {
           try { ideas = (await api(`/api/people/${p.id}/suggest`, {})).ideas; } catch (err) { say(err.message); }
           if (openId === p.id && !rec && !busy) render();
         } }, "Not sure what to say?"),
-        typed === null && el("button", { className: "link", onclick: typeInstead }, "Type it instead"),
-        state.profile.own_voice === false && speaks(p.language) && el("button", { className: "link", onclick: () => show(profileScreen()) }, "Use my own voice")),
+        typed === null && el("button", { className: "link", onclick: typeInstead }, "Type it instead")),
       typed !== null && !busy && !rec && typingBox(p),
       ideas.length && !busy && !rec ? el("div", { className: "ideas" }, el("span", { className: "soft" }, "Say one yourself, or tap to send it as written."),
         ideas.map((i) => el("button", { onclick: () => submit("send", null, i) }, i))) : null),
@@ -414,7 +402,7 @@ function personView(p) {
       el("button", { className: "btn plain", disabled: !!busy || on, onclick: () => (replyOn ? stopRecording() : startRecording("receive")) }, replyOn ? "Stop and translate" : "Record it here"),
       imageButton("Read a letter", "letter"), imageButton("Ask about a photo", "photo")),
     noReply && !busy && !rec && el("p", { className: "soft samples" }, "Nothing yet? Try ",
-      speaks(p.language) && [sample("a sample reply", "receive", "news"), ", ", sample("an urgent one", "receive", "urgent"), p.language === "hi-IN" ? ", " : " or "],
+      speaks(p.language) && [sample("a sample reply", "receive", "news"), ", ", sample("one that says “don’t worry”", "receive", "worry"), p.language === "hi-IN" ? ", " : " or "],
       p.language === "hi-IN" && [sample("a sample letter", "letter"), " or "], sample("a sample photo", "photo"), "."),
     p.ask_next.length ? [el("h2", {}, "Ask next time"), el("ul", { className: "asks" }, p.ask_next.map((q) =>
       el("li", {}, q.text, el("button", { disabled: !!busy || !!rec, onclick: () => send(`/api/people/${p.id}/asked`, { item: q.id }) }, "Asked"))))] : null,

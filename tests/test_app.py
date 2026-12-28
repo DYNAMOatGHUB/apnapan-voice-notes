@@ -6,6 +6,7 @@ import base64
 import io
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -24,23 +25,51 @@ import app  # noqa: E402
 import sarvam  # noqa: E402
 
 calls, fail = [], {}
+CHAT_1, CHAT_2 = "/v1/chat/completions", "/v2/chat/completions"  # Sarvam 105B, and the open model
+PRISM = "/v2/systemone"
+JPEG = b"\xff\xd8photo"
 
 
-def wav(seconds):
-    out = io.BytesIO()
-    with wave.open(out, "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(16000)
-        w.writeframes(b"\0\0" * int(16000 * seconds))
-    return base64.b64encode(out.getvalue()).decode()
+def sound(seconds):
+    return b"\0" * int(16000 * seconds)
 
 
 def paths():
     return [c[0] for c in calls]
 
 
+def chat_answer(body):
+    """What a chat model says: JSON, or a translation."""
+    says = fail.get("says", {}).get(body["model"])
+    if isinstance(says, list):
+        says = says.pop(0)
+    if says is not None:
+        return says
+    if "response_format" in body:
+        return json.dumps({"summary": "Checkup on Monday.", "shows": "A kolam on the floor.",
+                           "ask_next": ["How was the checkup?"], "ideas": ["Hi Nani"]})
+    asked, text = (m["content"] for m in body["messages"])
+    if "English letters" in asked:
+        return "namaste"
+    return "Back: " + text if "check" in asked else "T:" + text if "into English" in asked else "अनुवाद"
+
+
+def prism(body):
+    """How sure Prism is: that a translation says the same, or that a relative needs a call."""
+    state = body.get("state", {})
+    same = fail.get("same", {})
+    return same.get(state["translation"], 0.95) if "translation" in state else fail.get("urgent", 0.1)
+
+
 class FakeSarvam(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"  # connections stay open
+    disable_nagle_algorithm = True
+    connections = 0
+
+    def setup(self):
+        super().setup()
+        FakeSarvam.connections += 1
+
     def do_GET(self):
         calls.append((self.path, self.headers["api-subscription-key"]))
         if self.path == "/letter.zip":
@@ -63,23 +92,23 @@ class FakeSarvam(BaseHTTPRequestHandler):
         raw = self.rfile.read(int(self.headers["Content-Length"]))
         is_file = self.headers["Content-Type"].startswith("multipart/")
         body = raw if is_file else json.loads(raw)
+        sent = {} if is_file else body
         calls.append((self.path, body))
-        model = body.get("model") if isinstance(body, dict) else None
+        model = sent.get("model")
         status = 403 if self.headers["api-subscription-key"] != "good" else fail.get(model, fail.get(self.path, 200))
         if status == 200 and self.path == "/text-to-speech" and body.get("speaker") in fail.get("speakers", ()):
             status = 400
+        chat = {"choices": [{"message": {"content": chat_answer(sent) if "messages" in sent else ""},
+                             "finish_reason": fail.get("finish", "stop")}]}
         out = {"error": {"message": "nope"}} if status != 200 else {
             "/speech-to-text": {"transcript": "knee checkup on Monday", "language_code": "hi-IN"},
             "/v2/dictate": {"text": fail.get("dictated", "Hello Nani."), "transcript": "um hello Nani"},
-            "/translate": {"translated_text": "T:" + (body["input"] if isinstance(body, dict) and "input" in body else "")},
-            "/transliterate": {"transliterated_text": "namaste"},
+            "/translate": {"translated_text": fail.get("polite", "विनम्र अनुवाद")},
             "/voices/clone": {"audio_b64": base64.b64encode(b"myvoice").decode()},
-            "/v2/systemone": {"answers": {"answer": {"type": "noul", "noul": fail.get("urgent", 0.1)}}},
+            PRISM: {"answers": {"answer": {"type": "noul", "noul": prism(sent)}}},
             "/doc-ai/v1/job/parse": {"job_id": "j1", "status": "pending"},
             "/text-to-speech": {"audios": [base64.b64encode(b"mp3").decode()]},
-            "/v2/chat/completions": {"choices": [{"message": {"content": fail.get("seen", "A kolam\n on the floor.")
-                if model == sarvam.OPEN_MODEL and "response_format" not in body else json.dumps(
-                {"summary": "Checkup on Monday.", "ask_next": ["How was the checkup?"], "ideas": ["Hi Nani"]})}}]},
+            CHAT_1: chat, CHAT_2: chat,
         }[self.path]
         data = json.dumps(out).encode()
         self.send_response(status)
@@ -109,6 +138,8 @@ class AppTest(unittest.TestCase):
         for s in (cls.fake, cls.server):
             s.shutdown()
             s.server_close()
+        for connection, *_ in sarvam.idle:
+            connection.close()
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -123,8 +154,12 @@ class AppTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def req(self, path, body=None, headers=None):
-        data = None if body is None else json.dumps(body).encode()
-        request = urllib.request.Request(self.url + path, data=data, headers=headers or {})
+        headers = dict(headers or {})
+        if isinstance(body, bytes):  # a voice note or a photo
+            headers["Content-Type"] = "application/octet-stream"
+        elif body is not None:
+            body = json.dumps(body).encode()
+        request = urllib.request.Request(self.url + path, data=body, headers=headers)
         try:
             with urllib.request.urlopen(request) as r:
                 raw = r.read()
@@ -151,14 +186,19 @@ class AppTest(unittest.TestCase):
 
     def test_send_goes_through_speech_translate_and_voice(self):
         pid = self.ready()
-        status, note = self.req(f"/api/people/{pid}/send", {"chunks": [base64.b64encode(b"RIFFwav").decode()]})
+        status, note = self.req(f"/api/people/{pid}/send", b"\x7f\xff" + sound(3))
         self.assertEqual(status, 200, note)
-        self.assertEqual(paths(), ["/v2/dictate", "/translate", "/text-to-speech", "/transliterate"])
-        self.assertEqual((note["original"], note["say"]), ("Hello Nani.", "namaste"))
-        self.assertIn(b"RIFFwav", calls[0][1])
+        self.assertEqual(paths()[:3], ["/v2/dictate", CHAT_1, PRISM])
+        self.assertEqual(sorted(paths()[3:]), ["/text-to-speech", CHAT_1, CHAT_1])
+        self.assertEqual((note["original"], note["translated"]), ("Hello Nani.", "अनुवाद"))
+        self.assertEqual((note["say"], note["back"]), ("namaste", "Back: अनुवाद"))
+        self.assertIn(b"\xff\x7f\x01\x80\0\0", calls[0][1])  # the loudest sounds, then silence, as 16-bit samples
         self.assertIn(b'[{"word": "Asha"}, {"word": "Nani"}]', calls[0][1])
-        self.assertEqual(calls[1][1]["target_language_code"], "hi-IN")
-        self.assertEqual(calls[2][1]["text"], note["translated"])
+        asked, text = (m["content"] for m in calls[1][1]["messages"])
+        self.assertIn("A woman sends it to Nani, their Grandmother, who knows only Hindi.", asked)
+        self.assertEqual(text, "Hello Nani.")
+        self.assertIsNone(calls[1][1]["reasoning_effort"])
+        self.assertEqual(dict(calls)["/text-to-speech"]["text"], note["translated"])
         self.assertEqual(self.req("/audio/" + note["audio"]), (200, b"mp3"))
         self.assertIsNotNone(self.req("/api/state")[1]["people"][0]["last_contact"])
 
@@ -168,7 +208,7 @@ class AppTest(unittest.TestCase):
             fail.clear()
             fail.update(failure)
             calls.clear()
-            status, note = self.req(f"/api/people/{pid}/send", {"chunks": ["QUJD"]})
+            status, note = self.req(f"/api/people/{pid}/send", sound(2))
             self.assertEqual((status, note["original"]), (200, "knee checkup on Monday"))
             self.assertEqual(paths()[:2], ["/v2/dictate", "/speech-to-text"])
             self.assertIn(b"saaras:v4", calls[1][1])
@@ -182,15 +222,15 @@ class AppTest(unittest.TestCase):
     def test_live_talk_interprets_both_ways_and_saves_only_a_summary(self):
         pid = self.ready("own")
         fail["urgent"] = 0.9
-        self.req(f"/api/people/{pid}/receive", {"chunks": ["QUJD"]})
+        self.req(f"/api/people/{pid}/receive", sound(2))
         calls.clear()
-        _, mine = self.req(f"/api/people/{pid}/live", {"who": "me", "chunks": [wav(8)]})
-        self.assertEqual(paths(), ["/speech-to-text", "/translate", "/text-to-speech"])
+        _, mine = self.req(f"/api/people/{pid}/live?who=me", sound(8))
+        self.assertEqual(paths(), ["/speech-to-text", CHAT_1, PRISM, "/text-to-speech"])
         self.assertEqual(base64.b64decode(mine["audio"]), b"mp3")
         calls.clear()
-        _, theirs = self.req(f"/api/people/{pid}/live", {"who": "them", "chunks": [wav(2)]})
-        self.assertEqual(paths(), ["/speech-to-text", "/translate"])
-        self.assertEqual(calls[1][1]["target_language_code"], "en-IN")
+        _, theirs = self.req(f"/api/people/{pid}/live?who=them", sound(2))
+        self.assertEqual(paths(), ["/speech-to-text", CHAT_1, PRISM])
+        self.assertEqual(theirs["translated"], "T:knee checkup on Monday")
         self.assertNotIn("audio", theirs)
         nani = self.req("/api/state")[1]["people"][0]
         self.assertEqual((len(nani["notes"]), nani["urgent"]), (1, True))
@@ -216,30 +256,121 @@ class AppTest(unittest.TestCase):
 
     def test_reply_makes_follow_up_that_can_be_ticked_off(self):
         pid = self.ready()
-        _, note = self.req(f"/api/people/{pid}/receive", {"chunks": ["QUJD", "QUJD"]})
+        _, note = self.req(f"/api/people/{pid}/receive", sound(30))
         self.assertEqual([c[0] for c in calls].count("/speech-to-text"), 2)
         self.assertEqual(note["ask_next"], ["How was the checkup?"])
         person = self.req("/api/state")[1]["people"][0]
         _, s = self.req(f"/api/people/{pid}/asked", {"item": person["ask_next"][0]["id"]})
         self.assertEqual(s["people"][0]["ask_next"], [])
 
-    def test_another_model_steps_in_when_sarvam_105b_is_busy(self):
+    def test_another_model_steps_in_when_one_is_busy(self):
         pid = self.ready()
-        fail["sarvam-105b"] = 429
+        fail["gemma4"] = 429
         self.assertEqual(self.req(f"/api/people/{pid}/suggest", {})[1], {"ideas": ["Hi Nani"]})
+        self.assertEqual(paths(), [CHAT_2, CHAT_1])
         first, second = (body for path, body in calls)
-        self.assertEqual((first["model"], second["model"]), ("sarvam-105b", "gemma4"))
+        self.assertEqual((first["model"], second["model"]), ("gemma4", "sarvam-105b"))
         self.assertEqual((first["messages"], first["response_format"]), (second["messages"], second["response_format"]))
-        self.assertNotIn("reasoning_effort", second)
+        self.assertNotIn("reasoning_effort", first)
         calls.clear()
-        fail["sarvam-105b"] = 402  # out of credits: another model would fail too
+        fail["gemma4"] = 402  # out of credits: another model would fail too
         self.assertEqual(self.req(f"/api/people/{pid}/suggest", {})[0], 502)
         self.assertEqual(len(calls), 1)
 
+    def test_another_model_steps_in_when_an_answer_is_empty_or_unreadable(self):
+        pid = self.ready()
+        for says in ('{"ideas": []}', '{"ideas": ["Hi Na', "  ", '["Hi"]', "{}"):
+            calls.clear()
+            fail["says"] = {"gemma4": says}
+            self.assertEqual(self.req(f"/api/people/{pid}/suggest", {}), (200, {"ideas": ["Hi Nani"]}))
+            self.assertEqual([body["model"] for path, body in calls], ["gemma4", "sarvam-105b"])
+        fail["says"]["sarvam-105b"] = "sorry"
+        self.assertEqual(self.req(f"/api/people/{pid}/suggest", {})[0], 502)
+
+    def translate(self, text="Take 2 at 8:30", source="en-IN", target="hi-IN"):
+        calls.clear()
+        return sarvam.translate("good", text, source, target, "Asha sends it to Nani.", gender="Female")
+
+    def test_translation_in_doubt_is_made_again(self):
+        good, other = "रात ८:30 बजे 2 लीजिए", "विनम्र 2 8 30"
+        for says, same, result in (
+                (good, 0.95, good),
+                (good, 0.7, other),  # Prism isn't sure
+                ("रात 8 बजे 2 लीजिए", 0.95, other),  # a number is missing
+                ("रात 8:30 बजे दो लीजिए", 0.95, "रात 8:30 बजे दो लीजिए"),  # but small ones can be words
+                ("रात 8:30 बजे 2 tablets", 0.95, other),  # an English word is left
+                ("ରାତି 8:30 बजे 2", 0.95, other),  # or a word in another script
+                ("WhatsApp पर 8:30 बजे 2", 0.95, "WhatsApp पर 8:30 बजे 2")):  # but names can stay
+            fail.update(says={"sarvam-105b": [says, says]}, same={says: same}, polite=other)
+            self.assertEqual(self.translate(), result)
+            self.assertEqual(paths(), [CHAT_1, PRISM] if says == result else
+                             [CHAT_1, PRISM, CHAT_1, PRISM, "/translate", PRISM])
+
+        fail.update(says={"sarvam-105b": ["8:30 बजे", good]}, same={"8:30 बजे": 0.3})
+        self.assertEqual(self.translate(), good)  # the second try is right
+        self.assertEqual([body["temperature"] for path, body in calls if path == CHAT_1], [0, 0.6])
+        fail.update(says={"sarvam-105b": ["8:30 बजे", good]}, same={"8:30 बजे": 0.3, good: 0.85})
+        self.assertEqual(self.translate(), good)  # nearly sure is enough for the second try
+        self.assertEqual(len(calls), 4)
+        fail.update(says={"sarvam-105b": ["8:30 बजे", good]}, same={"8:30 बजे": 0.3, good: 0.5, other: 0.1})
+        self.assertEqual(self.translate(), good)  # nothing is sure, so the best one is used
+        self.assertEqual((calls[4][1]["model"], calls[4][1]["mode"]), ("sarvam-translate:v1", "formal"))
+        fail.update({"says": {"sarvam-105b": [good, good]}, "/translate": 503})
+        self.assertEqual(self.translate(), good)
+
+    def test_translation_works_when_a_model_is_down(self):
+        for failure in ({"sarvam-105b": 503}, {"finish": "length"}, {"says": {"sarvam-105b": ""}}):
+            fail.clear()
+            fail.update(failure)
+            self.assertEqual(self.translate("Hello"), "विनम्र अनुवाद")
+        fail.clear()
+        fail[PRISM] = 503  # the meaning can't be compared
+        self.assertEqual(self.translate("Hello"), "अनुवाद")
+        fail["sarvam-105b"] = 402  # out of credits
+        with self.assertRaises(sarvam.SarvamError):
+            self.translate("Hello")
+        self.assertEqual(paths(), [CHAT_1])
+
+    def test_dates_are_easy_to_translate(self):
+        self.translate("Happy 25th marriage anniversary! We leave on the 3rd of January and land on 5th Jan.")
+        self.assertEqual(calls[0][1]["messages"][1]["content"],
+                         "Happy 25th marriage anniversary! We leave on the 3 of January and land on 5 Jan.")
+
+    def test_an_address_that_does_not_answer_is_skipped(self):
+        tried = []
+
+        def create(address, patience):
+            tried.append((address[0], patience))
+            if address[0] == "10.0.0.1":
+                raise TimeoutError
+            return unittest.mock.Mock()
+
+        found = [(None, None, None, None, (ip, 443)) for ip in ("10.0.0.1", "10.0.0.2")]
+        with unittest.mock.patch("sarvam.socket.getaddrinfo", return_value=found), \
+                unittest.mock.patch("sarvam.socket.create_connection", create), \
+                unittest.mock.patch.dict(sarvam.answered, clear=True):
+            sarvam._connect(("api.example", 443), 60).settimeout.assert_called_with(60)
+            sarvam._connect(("api.example", 443), 60)
+            self.assertEqual(tried, [("10.0.0.1", 1), ("10.0.0.2", 1), ("10.0.0.2", 1)])
+            found.pop()
+            tried.clear()
+            with self.assertRaises(OSError):
+                sarvam._connect(("api.example", 443), 60)
+            self.assertEqual(tried, [("10.0.0.1", 1), ("10.0.0.1", 3), ("10.0.0.1", 10)])
+
+    def test_an_open_connection_is_used_again(self):
+        sarvam.idle.clear()
+        before = FakeSarvam.connections
+        self.translate("Hello")
+        self.assertEqual((len(calls), FakeSarvam.connections - before), (2, 1))
+        sarvam.idle[0][0].sock.shutdown(socket.SHUT_RDWR)  # as if Sarvam had closed it
+        self.assertEqual(self.translate("Hello"), "अनुवाद")
+        self.assertEqual((len(calls), FakeSarvam.connections - before), (2, 2))
+
     def test_reply_is_kept_when_follow_ups_fail(self):
         pid = self.ready()
-        fail["/v2/chat/completions"] = 503
-        status, note = self.req(f"/api/people/{pid}/receive", {"chunks": ["QUJD"]})
+        fail["says"] = {"gemma4": "", "sarvam-105b": "T:knee checkup on Monday"}
+        status, note = self.req(f"/api/people/{pid}/receive", sound(2))
         self.assertEqual(status, 200)
         self.assertIn("warning", note)
         self.assertTrue(note["translated"])
@@ -251,13 +382,13 @@ class AppTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertNotIn("speaker", [c for c in calls if c[0] == "/text-to-speech"][-1][1])
 
-    def test_note_is_kept_when_transliteration_fails(self):
+    def test_note_is_kept_when_the_extras_fail(self):
         pid = self.ready()
-        fail["/transliterate"] = 500
+        fail["sarvam-105b"] = 503
         status, note = self.req(f"/api/people/{pid}/send", {"text": "Hello"})
-        self.assertEqual(status, 200)
+        self.assertEqual((status, note["translated"]), (200, "विनम्र अनुवाद"))
         self.assertTrue(note["audio"])
-        self.assertNotIn("say", note)
+        self.assertFalse({"say", "back"} & set(note))
 
     def test_language_without_voice_gets_text_only(self):
         self.ready()
@@ -266,15 +397,15 @@ class AppTest(unittest.TestCase):
         status, note = self.req(f"/api/people/{s['people'][1]['id']}/send", {"text": "Hello"})
         self.assertEqual(status, 200)
         self.assertNotIn("audio", note)
-        self.assertEqual([c[0] for c in calls], ["/translate"])
+        self.assertEqual(note["back"], "Back: विनम्र अनुवाद")
+        self.assertEqual(paths(), ["/translate", CHAT_1])
         self.assertEqual((calls[0][1]["model"], calls[0][1]["mode"]), ("sarvam-translate:v1", "formal"))
 
     def test_letter_is_read_translated_and_followed_up(self):
         pid = self.ready()
         fail["statuses"] = ["pending", "completed"]
-        photo = base64.b64encode(b"\xff\xd8photo").decode()
         with unittest.mock.patch("sarvam.time.sleep"):
-            status, note = self.req(f"/api/people/{pid}/letter", {"image": photo})
+            status, note = self.req(f"/api/people/{pid}/letter", JPEG)
         self.assertEqual(status, 200, note)
         self.assertEqual(note["original"], "Dear child Come home soon.")
         self.assertEqual(note["ask_next"], ["How was the checkup?"])
@@ -283,14 +414,16 @@ class AppTest(unittest.TestCase):
     def test_photo_is_described_and_kept_until_the_person_is_removed(self):
         pid = self.ready()
         self.req("/api/profile", {"name": "Asha", "language": "ta-IN", "voice": "Female", "whose_voice": "standard"})
-        status, note = self.req(f"/api/people/{pid}/photo", {"image": base64.b64encode(b"\xff\xd8photo").decode()})
+        status, note = self.req(f"/api/people/{pid}/photo", JPEG)
         self.assertEqual(status, 200, note)
-        self.assertEqual(paths(), ["/v2/chat/completions", "/translate", "/v2/chat/completions"])
+        self.assertEqual(paths(), [CHAT_2])
+        asked, photo = (m["content"] for m in calls[0][1]["messages"])
         self.assertEqual(calls[0][1]["model"], "gemma4")
-        self.assertTrue(calls[0][1]["messages"][0]["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,/9"))
-        self.assertEqual((calls[1][1]["input"], calls[1][1]["target_language_code"]), ("A kolam on the floor.", "ta-IN"))
-        self.assertEqual((note["medium"], note["ask_next"]), ("photo", ["How was the checkup?"]))
-        self.assertEqual(self.req("/photos/" + note["photo"]), (200, b"\xff\xd8photo"))
+        self.assertIn("Answer in Tamil.", asked)
+        self.assertTrue(photo[0]["image_url"]["url"].startswith("data:image/jpeg;base64,/9"))
+        self.assertEqual((note["medium"], note["translated"]), ("photo", "A kolam on the floor."))
+        self.assertEqual(note["ask_next"], ["How was the checkup?"])
+        self.assertEqual(self.req("/photos/" + note["photo"]), (200, JPEG))
         self.assertEqual(self.req("/audio/" + note["photo"])[0], 404)
         self.req(f"/api/people/{pid}/remove", {})
         self.assertEqual(self.req("/photos/" + note["photo"])[0], 404)
@@ -298,12 +431,11 @@ class AppTest(unittest.TestCase):
 
     def test_photo_that_fails_saves_nothing(self):
         pid = self.ready()
-        photo = {"image": base64.b64encode(b"\xff\xd8photo").decode()}
-        for failure in ({"seen": ""}, {"/v2/chat/completions": 503}):
+        for failure in ({"says": {"gemma4": '{"shows": "", "ask_next": []}'}}, {CHAT_2: 503}):
             fail.clear()
             fail.update(failure)
-            self.assertIn(self.req(f"/api/people/{pid}/photo", photo)[0], (400, 502))
-        self.assertEqual(self.req(f"/api/people/{pid}/photo", {"image": "QUJD"})[0], 400)
+            self.assertEqual(self.req(f"/api/people/{pid}/photo", JPEG)[0], 502)
+        self.assertEqual(self.req(f"/api/people/{pid}/photo", b"not a photo")[0], 400)
         self.assertEqual(self.req("/api/state")[1]["people"][0]["notes"], [])
         self.assertFalse((app.DATA / "photos").exists())
 
@@ -327,10 +459,10 @@ class AppTest(unittest.TestCase):
     def test_unreadable_letter_saves_nothing(self):
         pid = self.ready()
         fail["statuses"] = ["failed"]
-        status, out = self.req(f"/api/people/{pid}/letter", {"image": base64.b64encode(b"\xff\xd8x").decode()})
+        status, out = self.req(f"/api/people/{pid}/letter", JPEG)
         self.assertEqual(status, 502)
         self.assertIn("sharper", out["error"])
-        self.assertEqual(self.req(f"/api/people/{pid}/letter", {"image": "QUJD"})[0], 400)
+        self.assertEqual(self.req(f"/api/people/{pid}/letter", b"not a photo")[0], 400)
         self.assertEqual(self.req("/api/state")[1]["people"][0]["notes"], [])
 
     def test_failed_send_saves_nothing(self):
@@ -348,7 +480,7 @@ class AppTest(unittest.TestCase):
 
     def test_own_voice_is_copied_from_the_recording(self):
         pid = self.ready("own")
-        _, note = self.req(f"/api/people/{pid}/send", {"chunks": [wav(20), wav(3)]})
+        _, note = self.req(f"/api/people/{pid}/send", sound(31))
         self.assertEqual(self.req("/audio/" + note["audio"])[1], b"myvoice")
         self.assertTrue(note["own_voice"])
         self.assertNotIn("/text-to-speech", paths())
@@ -361,19 +493,19 @@ class AppTest(unittest.TestCase):
 
     def test_own_voice_falls_back_and_says_so(self):
         pid = self.ready("own")
-        for body, words in (({"chunks": [wav(4)]}, "5 seconds"), ({"text": "Hello"}, "as text")):
+        for body, words in ((sound(4), "5 seconds"), ({"text": "Hello"}, "as text")):
             _, note = self.req(f"/api/people/{pid}/send", body)
             self.assertIn(words, note["hint"])
             self.assertNotIn("own_voice", note)
         self.assertNotIn("/voices/clone", paths())
         fail["/voices/clone"] = 422
-        _, note = self.req(f"/api/people/{pid}/send", {"chunks": [wav(8)]})
+        _, note = self.req(f"/api/people/{pid}/send", sound(8))
         self.assertIn("didn't work", note["hint"])
         self.assertEqual(self.req("/audio/" + note["audio"])[1], b"mp3")
 
     def test_standard_voice_never_copies_the_recording(self):
         pid = self.ready()
-        self.req(f"/api/people/{pid}/send", {"chunks": [wav(10)]})
+        self.req(f"/api/people/{pid}/send", sound(10))
         self.assertNotIn("/voices/clone", paths())
 
     def test_voice_choice_is_required(self):
@@ -385,7 +517,7 @@ class AppTest(unittest.TestCase):
     def test_urgent_reply_asks_for_a_call_until_they_talk(self):
         pid = self.ready()
         fail["urgent"] = 0.93
-        _, note = self.req(f"/api/people/{pid}/receive", {"chunks": ["QUJD"]})
+        _, note = self.req(f"/api/people/{pid}/receive", sound(2))
         self.assertTrue(note["urgent"])
         self.assertTrue(self.req("/api/state")[1]["people"][0]["urgent"])
         _, s = self.req(f"/api/people/{pid}/called", {})
@@ -393,23 +525,23 @@ class AppTest(unittest.TestCase):
 
     def test_ordinary_reply_is_not_urgent_and_check_can_fail(self):
         pid = self.ready()
-        self.assertFalse(self.req(f"/api/people/{pid}/receive", {"chunks": ["QUJD"]})[1]["urgent"])
-        fail["/v2/systemone"] = 503
-        status, note = self.req(f"/api/people/{pid}/receive", {"chunks": ["QUJD"]})
+        self.assertFalse(self.req(f"/api/people/{pid}/receive", sound(2))[1]["urgent"])
+        fail[PRISM] = 503
+        status, note = self.req(f"/api/people/{pid}/receive", sound(2))
         self.assertEqual(status, 200)
         self.assertNotIn("urgent", note)
         self.assertTrue(note["ask_next"])
 
     def test_sample_reply_is_made_once_and_labelled(self):
         pid = self.ready()
-        first = self.req(f"/api/people/{pid}/sample", {"which": "urgent"})[1]["audio"]
+        first = self.req(f"/api/people/{pid}/sample", {"which": "worry"})[1]["audio"]
         self.assertEqual(base64.b64decode(first), b"mp3")
         calls.clear()
-        self.assertEqual(self.req(f"/api/people/{pid}/sample", {"which": "urgent"})[1]["audio"], first)
+        self.assertEqual(self.req(f"/api/people/{pid}/sample", {"which": "worry"})[1]["audio"], first)
         self.assertEqual(self.req(f"/api/people/{pid}/sample", {"which": "../x"})[0], 400)
         self.assertEqual(calls, [])
         fail["urgent"] = 0.9
-        _, note = self.req(f"/api/people/{pid}/receive", {"chunks": ["QUJD"], "sample": True})
+        _, note = self.req(f"/api/people/{pid}/receive?sample=1", sound(2))
         self.assertTrue(note["sample"])
         nani = self.req("/api/state")[1]["people"][0]
         self.assertIsNone(nani["last_contact"])  # trying a sample is not being in touch
@@ -452,16 +584,19 @@ class AppTest(unittest.TestCase):
         state = one("/api/state")[1]
         nani, = state["people"]
         self.assertIsNone(state["profile"]["own_voice"])
-        _, note = one(f"/api/people/{nani['id']}/send", {"chunks": [wav(8)]})
+        _, note = one(f"/api/people/{nani['id']}/send", sound(8))
         self.assertNotIn("/voices/clone", paths())  # no voice is copied before they agree
         self.assertNotIn("hint", note)
         self.assertIn(b'[{"word": "Nani"}]', calls[0][1])  # they haven't given a name
-        self.assertEqual(one("/api/voice", {"whose_voice": "x"})[0], 400)
-        one("/api/voice", {"whose_voice": "own", "voice": "Male"})
+        for wrong in ({"whose_voice": "x"}, {"voice": "Loud"}):
+            self.assertEqual(one("/api/voice", wrong)[0], 400)
+        me = one("/api/voice", {"voice": "Male"})[1]["profile"]
+        self.assertEqual((me["voice"], me["own_voice"]), ("Male", None))  # still to be asked about their own voice
+        one("/api/voice", {"whose_voice": "own"})
         calls.clear()
-        _, note = one(f"/api/people/{nani['id']}/send", {"chunks": [wav(8)]})
+        _, note = one(f"/api/people/{nani['id']}/send", sound(8))
         self.assertTrue(note["own_voice"])
-        self.assertEqual(dict(calls)["/translate"]["speaker_gender"], "Male")
+        self.assertIn("A man sends it to Nani", calls[1][1]["messages"][0]["content"])
 
     def test_languages_can_be_changed(self):
         pid = self.ready()
@@ -492,7 +627,7 @@ class AppTest(unittest.TestCase):
             pid = self.set_up(two)
             self.assertEqual(two(f"/api/people/{pid}/send", {"text": "Hello"})[0], 200)
             self.assertIn("limit for today", two(f"/api/people/{pid}/send", {"text": "Hello"})[1]["error"])
-        fail["/translate"] = 402
+        fail["sarvam-105b"] = 402
         self.assertNotIn("credits", two(f"/api/people/{pid}/send", {"text": "Hello"})[1]["error"])
 
     def test_public_notes_are_deleted_after_a_day_without_use(self):
