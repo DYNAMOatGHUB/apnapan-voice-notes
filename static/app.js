@@ -7,6 +7,7 @@ let spoken = null; // what you just said, until you choose whose voice to send i
 const MAX_SECONDS = 28; // Sarvam's speech-to-text takes up to 30 seconds per request
 const RATE = 16000;
 const OWN_VOICE_SECONDS = 5; // the shortest recording that Sarvam can copy a voice from
+const SURE = 0.93; // if Sarvam Prism is less sure that a translation says the same, the page warns you
 
 // ---------- helpers ----------
 function el(tag, props = {}, ...kids) {
@@ -303,6 +304,15 @@ function homeScreen() {
       el("button", { className: "btn", onclick: () => show(personScreen()) }, "Add someone"),
       el("button", { className: "btn plain", onclick: () => show(profileScreen()) }, "Your details")));
 }
+// Prism is less sure about one to three words, such as "Hi!", even when they are right.
+const inDoubt = (n) => (n.original.trim().split(/\s+/).length > 3 ? n.sure < SURE : n.sure <= 0.5);
+// How sure Sarvam Prism is that a translation says the same, and what to do if it has doubts.
+function certainty(n, p) {
+  const percent = `${Math.min(99, Math.round(n.sure * 100))}% sure that it says the same.`;
+  if (!inDoubt(n)) return n.sure >= SURE && el("p", { className: "soft" }, `Sarvam Prism is ${percent}`);
+  return el("p", { className: "warn" }, n.sure < 0.75 ? "This may not say the same. " : `Sarvam Prism is only ${percent} `,
+    n.kind === "sent" ? "Read it translated back before you share it." : `Ask ${p.name} about it when you call.`);
+}
 function noteCard(n, p) {
   const sent = n.kind === "sent";
   const what = { letter: "Letter", photo: "Photo" }[n.medium];
@@ -319,8 +329,7 @@ function noteCard(n, p) {
     n.say && el("p", { className: "say" }, el("strong", {}, "Say it yourself: "), n.say),
     n.original !== n.translated && el("p", { className: "soft" }, sent ? "You said: " : "In their words: ", n.original),
     n.back && el("p", { className: "soft" }, `${p.name} ${n.audio ? "hears" : "reads"}, translated back: `, n.back),
-    n.sure != null && (n.sure < 0.75 ? el("p", { className: "warn" }, "This may not say the same. Read it translated back before you share it.")
-      : el("p", { className: "soft" }, `Sarvam Prism is ${Math.min(99, Math.round(n.sure * 100))}% sure that it says the same.`)),
+    n.sure != null && certainty(n, p),
     n.warning && el("p", { className: "warn" }, n.warning),
     sent && el("button", { className: "btn plain", onclick: () => share(n, p).catch((e) => say(e.message)) }, n.audio ? "Share voice note" : "Share message"));
 }
@@ -439,6 +448,7 @@ function liveView(p) {
       el("div", { className: "who" }, t.who === "me" ? "You" : p.name),
       el("p", { className: "main" }, t.translated),
       el("p", { className: "soft" }, t.who === "me" ? "You said: " : "In their words: ", t.original),
+      inDoubt(t) && el("p", { className: "warn" }, "This may not be exact. ", t.who === "me" ? "Try saying it another way." : `Ask ${p.name} to say it again.`),
       t.audio && el("button", { className: "link", onclick: () => speak(t) }, "Play again")))) : null,
     p.ask_next.length ? [el("h2", {}, "Things to ask"), el("ul", { className: "asks" }, p.ask_next.map((q) =>
       el("li", {}, q.text, el("button", { disabled: !!busy || !!rec, onclick: () => liveTurn("me", null, q) }, "Ask for me"))))] : null,

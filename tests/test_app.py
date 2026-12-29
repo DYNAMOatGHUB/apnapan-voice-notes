@@ -195,7 +195,8 @@ class AppTest(unittest.TestCase):
         self.assertIn(b"\xff\x7f\x01\x80\0\0", calls[0][1])  # the loudest sounds, then silence, as 16-bit samples
         self.assertIn(b'[{"word": "Asha"}, {"word": "Nani"}]', calls[0][1])
         asked, text = (m["content"] for m in calls[1][1]["messages"])
-        self.assertIn("A woman sends it to Nani, their Grandmother, who knows only Hindi.", asked)
+        self.assertIn("It is from a woman to her grandmother, who knows only Hindi. Use 'आप' for 'you', with the "
+                      "respectful verb forms that go with it.", asked)
         self.assertEqual(text, "Hello Nani.")
         self.assertIsNone(calls[1][1]["reasoning_effort"])
         self.assertEqual(dict(calls)["/text-to-speech"]["text"], note["translated"])
@@ -300,6 +301,7 @@ class AppTest(unittest.TestCase):
                 ("रात 8:30 बजे दो लीजिए", 0.95, "रात 8:30 बजे दो लीजिए"),  # but small ones can be words
                 ("रात 8:30 बजे 2 tablets", 0.95, other),  # an English word is left
                 ("ରାତି 8:30 बजे 2", 0.95, other),  # or a word in another script
+                ("अनुवाद:\n\nरात 8:30 बजे 2", 0.95, other),  # or there is a heading
                 ("WhatsApp पर 8:30 बजे 2", 0.95, "WhatsApp पर 8:30 बजे 2")):  # but names can stay
             fail.update(says={"sarvam-105b": [says, says]}, same={says: same}, polite=other)
             self.assertEqual(self.translate(), result)
@@ -308,7 +310,7 @@ class AppTest(unittest.TestCase):
 
         fail.update(says={"sarvam-105b": ["8:30 बजे", good]}, same={"8:30 बजे": 0.3})
         self.assertEqual(self.translate(), good)  # the second try is right
-        self.assertEqual([body["temperature"] for path, body in calls if path == CHAT_1], [0, 0.6])
+        self.assertEqual([body["temperature"] for path, body in calls if path == CHAT_1], [0, 0.3])
         fail.update(says={"sarvam-105b": ["8:30 बजे", good]}, same={"8:30 बजे": 0.3, good: 0.85})
         self.assertEqual(self.translate(), good)  # nearly sure is enough for the second try
         self.assertEqual(len(calls), 4)
@@ -317,6 +319,24 @@ class AppTest(unittest.TestCase):
         self.assertEqual((calls[4][1]["model"], calls[4][1]["mode"]), ("sarvam-translate:v1", "formal"))
         fail.update({"says": {"sarvam-105b": [good, good]}, "/translate": 503})
         self.assertEqual(self.translate(), good)
+
+    def test_instructions_in_an_answer_are_noticed(self):
+        good = "The pills are finished. Shall I buy more?"
+        fail["says"] = {"sarvam-105b": ["It is from someone's grandmother to them. Reply with the translation only.\n\n" + good, good]}
+        self.assertEqual(self.translate("गोलियाँ खत्म हो गईं। और लूँ?", "hi-IN", "en-IN"), good)
+
+    def test_nani_does_not_become_dadi(self):
+        for target, right, wrong in (("hi-IN", "मुझे आपकी याद आती है, नानी।", "मुझे आपकी याद आती है, दादी।"),
+                                     ("gu-IN", "મને તમારી યાદ આવે છે, નાની.", "મને તમારી યાદ આવે છે, દાદી."),
+                                     ("pa-IN", "ਮੈਨੂੰ ਤੁਹਾਡੀ ਯਾਦ ਆਉਂਦੀ ਹੈ, ਨਾਨੀ।", "ਮੈਨੂੰ ਤੁਹਾਡੀ ਯਾਦ ਆਉਂਦੀ ਹੈ, ਦਾਦੀ।")):
+            for text, says in (("I miss you, Nani.", [wrong, right]), ("I miss you, Dadi.", [right, wrong])):
+                fail["says"] = {"sarvam-105b": list(says)}
+                self.assertEqual(self.translate(text, target=target), says[1])
+                self.assertEqual(paths(), [CHAT_1, PRISM, CHAT_1, PRISM])
+        for text, says in (("Nani, how is Dadi?", "नानी, दादी कैसी हैं?"), ("Is Grandma well?", "दादी ठीक हैं?")):
+            fail["says"] = {"sarvam-105b": says}
+            self.assertEqual(self.translate(text), says)
+            self.assertEqual(len(calls), 2)  # nothing is wrong here, so there is no second try
 
     def test_translation_works_when_a_model_is_down(self):
         for failure in ({"sarvam-105b": 503}, {"finish": "length"}, {"says": {"sarvam-105b": ""}}):
@@ -420,6 +440,19 @@ class AppTest(unittest.TestCase):
             fail.update(failure)
             status, note = self.req(f"/api/people/{pid}/send", {"text": "Hello"})
             self.assertEqual((status, note.get("sure")), (200, sure), failure)
+
+    def test_what_they_say_is_checked_too(self):
+        pid = self.ready()
+        fail["same"] = {"T:knee checkup on Monday": 0.8, "अनुवाद": 0.9}
+        for path, body, sure in (("receive", sound(2), 0.8), ("live?who=them", sound(2), 0.8),
+                                 ("live?who=me", {"text": "Hello"}, 0.9)):
+            status, note = self.req(f"/api/people/{pid}/{path}", body)
+            self.assertEqual((status, note["sure"]), (200, sure), path)
+        self.assertIn("It is from someone's grandmother to them. A pet name for the listener, such as beta or kanna, "
+                      "becomes 'dear'. If there is none, don't add 'dear'.", calls[1][1]["messages"][0]["content"])
+        fail.clear()
+        fail[PRISM] = 503
+        self.assertNotIn("sure", self.req(f"/api/people/{pid}/receive", sound(2))[1])
 
     def test_letter_is_read_translated_and_followed_up(self):
         pid = self.ready()
@@ -624,7 +657,7 @@ class AppTest(unittest.TestCase):
         calls.clear()
         _, note = one(f"/api/people/{nani['id']}/send", sound(8))
         self.assertTrue(note["own_voice"])
-        self.assertIn("A man sends it to Nani", calls[1][1]["messages"][0]["content"])
+        self.assertIn("It is from a man to his grandmother", calls[1][1]["messages"][0]["content"])
 
     def test_languages_can_be_changed(self):
         pid = self.ready()

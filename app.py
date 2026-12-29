@@ -279,17 +279,22 @@ def voice_over(key, me, text, language, recording):
 
 
 def my_scene(me, person):
-    """Who speaks to whom, for the translator."""
-    speaker, name, language = "man" if me["voice"] == "Male" else "woman", person["name"], person["language"]
-    return (f"A {speaker} sends it to {name}, their {person['relation']}, who knows only {LANGUAGES[language]}. "
-            f"Write what the {speaker} would say to {name}, with '{RESPECT.get(language, 'you')}' for 'you'.")
+    """Who speaks to whom, for the translator. It would add any name it finds here to the message, so there is none."""
+    speaker, language = "a man to his" if me["voice"] == "Male" else "a woman to her", person["language"]
+    respect = (f" Use '{RESPECT[language]}' for 'you', with the respectful verb forms that go with it."
+               if language in RESPECT else "")
+    return f"It is from {speaker} {person['relation'].lower()}, who knows only {LANGUAGES[language]}.{respect}"
 
 
 def their_scene(me, person):
-    name = person["name"]
-    dear = " A pet name for the listener becomes 'dear'." if me["language"] == "en-IN" else ""
-    return (f"{name} sends it to a family member; {name} is their {person['relation']}. "
-            f"Write what {name} would say.{dear}")
+    dear = (" A pet name for the listener, such as beta or kanna, becomes 'dear'. If there is none, don't add 'dear'."
+            if me["language"] == "en-IN" else "")
+    return f"It is from someone's {person['relation'].lower()} to them.{dear}"
+
+
+def certainty(sure):
+    """How sure Prism is that a translation says the same, for the page. Nothing if it wasn't asked."""
+    return {} if sure is None else {"sure": round(sure, 2)}
 
 
 def send_note(pid, body):
@@ -303,9 +308,7 @@ def send_note(pid, body):
     language = person["language"]
     translated, sure = sarvam.translate_checked(key, text, me["language"], language, my_scene(me, person),
                                                 gender=me["voice"])
-    note = {"kind": "sent", "original": text, "translated": translated, "language": language}
-    if sure is not None:
-        note["sure"] = round(sure, 2)
+    note = {"kind": "sent", "original": text, "translated": translated, "language": language, **certainty(sure)}
     extras = {}
     with ThreadPoolExecutor() as pool:  # these don't have to wait for the voice
         if language != me["language"]:
@@ -321,9 +324,7 @@ def send_note(pid, body):
             print(f"No '{name}' this time:", e)
     if "back" in note and language not in VOICE_LANGUAGES:
         # Prism finds every translation into these languages right, but it notices when the words that came back differ.
-        sure = sarvam.same_meaning(key, text, note["back"], me["language"])
-        if sure is not None:
-            note["sure"] = round(sure, 2)
+        note.update(certainty(sarvam.same_meaning(key, text, note["back"], me["language"])))
     return add_note(pid, note)
 
 
@@ -390,8 +391,9 @@ def receive_photo(pid, body):
 
 def understand(key, state, person, text, source, medium, body):
     me = need_profile(state)
-    translated = sarvam.translate(key, text, source, me["language"], their_scene(me, person), medium)
-    note = {"kind": "received", "medium": medium, "original": text, "translated": translated, "ask_next": []}
+    translated, sure = sarvam.translate_checked(key, text, source, me["language"], their_scene(me, person), medium)
+    note = {"kind": "received", "medium": medium, "original": text, "translated": translated, "ask_next": [],
+            **certainty(sure)}
     if body.get("sample"):
         note["sample"] = True
     with ThreadPoolExecutor() as pool:  # so that neither answer waits for the other
@@ -435,14 +437,15 @@ def live_turn(pid, body):
     key = need_key()
     if body.get("who") != "me":
         text, source = their_words(key, wavs, person)
-        translated = sarvam.translate(key, text, source, me["language"], their_scene(me, person))
-        return {"who": "them", "original": text, "translated": translated}
+        translated, sure = sarvam.translate_checked(key, text, source, me["language"], their_scene(me, person))
+        return {"who": "them", "original": text, "translated": translated, **certainty(sure)}
     text = typed or hear(key, wavs, me["language"])[0]
-    translated = sarvam.translate(key, text, me["language"], person["language"], my_scene(me, person),
-                                  gender=me["voice"])
+    translated, sure = sarvam.translate_checked(key, text, me["language"], person["language"], my_scene(me, person),
+                                                gender=me["voice"])
     # Always a standard voice here: it is quicker, and most turns are too short to copy a voice from.
     mp3 = sarvam.speak(key, translated, person["language"], me["voice"])
-    return {"who": "me", "original": text, "translated": translated, "audio": base64.b64encode(mp3).decode()}
+    return {"who": "me", "original": text, "translated": translated, "audio": base64.b64encode(mp3).decode(),
+            **certainty(sure)}
 
 
 def end_call(pid, body):
@@ -481,7 +484,7 @@ def sample_reply(pid, which):
     if not path.exists():
         key, text = need_key(), SAMPLES[which].get(language)
         text = text or sarvam.translate(key, SAMPLES[which]["en-IN"], "en-IN", language,
-                                        "A grandmother sends it to her grandchild. Write what she would say.")
+                                        "It is from a grandmother to her grandchild.")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(sarvam.speak(key, text, language, "Female"))
     return {"audio": base64.b64encode(path.read_bytes()).decode()}

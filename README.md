@@ -4,6 +4,8 @@ Your voice, in their language. Apnapan helps you call family more, even when you
 
 **Try it: https://apnapan-qdir.onrender.com** (no sign-in, on a phone or a computer)
 
+**Watch it: [the 90-second demo video](https://x.com/Dynamo_OO7/status/2137793613459591656)** (the voices in it are made with Sarvam)
+
 Built for the Sarvam Year-End Hackathon, track: **Call Family More**.
 
 ![Four screens: a voice note in Hindi in your own voice, a reply marked as important, a live talk with two buttons, and the home screen saying "Call Nani today"](docs/screens.png)
@@ -74,16 +76,18 @@ translator: Sarvam 105B -> Prism: "Does the translation say the same as the note
             in doubt -> Sarvam 105B once more -> still in doubt -> Sarvam Translate
 ```
 
-A wrong day or a wrong dose matters more than a clumsy sentence, so every voice note is checked before anyone hears it. Prism compares the meaning, and code looks for lost numbers and words left in English. You also see the message translated back, and how sure Prism is. If it has doubts, Apnapan tells you.
+A wrong day or a wrong dose matters more than a clumsy sentence, so translations are checked before anyone hears or reads them, in both directions. Prism compares the meaning, and code looks for lost numbers, added lines, words left in English, and a Nani who became a Dadi (the other grandmother). You see how sure Prism is and, for your own messages, what they say translated back. If Prism is less than 93% sure, Apnapan warns you. Up to three words, such as "Thank you!", are the exception: Prism is less sure about those even when they are right, so the bar is 50%.
 
 ## How well it works
 
-We sent 160 everyday notes through it with the real Sarvam: 16 notes about doses, flight times, money and pickles, each in 10 Indian languages. (28 December 2026)
+We sent 160 everyday notes through it with the real Sarvam: 16 notes about doses, flight times, money and pickles, each in 10 Indian languages. (29 December 2026)
 
-- Sarvam 105B's first translation passed the check 151 times. Eight more passed on the second try. One of those had turned "My exam is on Monday" into "Your paper is on Sunday". The last one went to Sarvam Translate.
+- 156 of Sarvam 105B's first translations passed Prism's check, which means that Prism was at least 93% sure. The other 4 passed on the second try. One of their first tries had turned Saturday into Sunday, and another one mango pickle into gooseberry pickle.
+- To test the check itself, we changed one detail of each note, such as a day, a dose or who does what, and kept the translation. Prism noticed 159 of the 160 mistakes. The one it missed swaps yesterday and tomorrow, which are the same word in Punjabi. So read the message translated back before you share it.
+- We also translated 100 replies into English. 92 passed the first time and 5 the second time. The other 3 get a warning on the page. One of them had turned a grandfather into a grandmother.
+- Very short notes are the hardest. For "Thank you!" in Telugu, 105B once answered that it had received no voice note. Prism was 3% sure, so Sarvam Translate took over. We tried 4 short notes in 10 languages, and all 40 came out right in the end.
 - A translation and its check usually take less than half a second together.
-- To test the check itself, we changed one detail of a note, such as a day, a dose or who does what, and kept the translation. Prism noticed 88 of 95 such mistakes. It can miss one, so read the message translated back before you share it.
-- The 12 languages without a voice go through Sarvam Translate, and Prism compares the message translated back. We tried one note: "Did you take your medicine today? I'm coming to see you on Sunday." In Manipuri, "Sunday" came back as "the 10th", and in Kashmiri and Santali, "take" came back as "give". Prism was at most 29% sure of these three and at least 97% sure of the other nine, so the page shows a warning for exactly those three. Sarvam Translate can't be told who a message is for, so "I miss you" in Urdu still uses the familiar "you".
+- The 12 languages without a voice go through Sarvam Translate, and Prism compares the message translated back. We tried one note: "Did you take your medicine today? I'm coming to see you on Sunday." In Manipuri, "Sunday" came back as "the 10th", and in Kashmiri and Santali, "take" came back as "give". Prism was at most 29% sure of these three and at least 97% sure of the other nine, so the page shows a warning for exactly those three. Sarvam Translate can't be told who a message is for, so "I miss you" in Urdu still uses the familiar "you". Replies in these languages are not checked.
 - For "Call today", we wrote 40 new replies in 9 languages. Prism noticed 19 of the 20 where someone plays a problem down, such as "I fell down the stairs yesterday, but don't worry". It marked 1 of the 20 ordinary ones by mistake: a back that hurt a little after gardening.
 
 ## Privacy and safety

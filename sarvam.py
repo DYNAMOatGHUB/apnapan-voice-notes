@@ -42,9 +42,11 @@ LANGUAGES = {**VOICE_LANGUAGES,
 SCRIPTS = {"bn-IN": 0x13, "en-IN": 0, "gu-IN": 0x15, "hi-IN": 0x12, "kn-IN": 0x19, "ml-IN": 0x1A, "mr-IN": 0x12,
            "od-IN": 0x16, "pa-IN": 0x14, "ta-IN": 0x17, "te-IN": 0x18}
 # "You", as people say it to an elder. In Bengali homes it is the same word for everyone.
-RESPECT = {"bn-IN": "তুমি", "en-IN": "you", "gu-IN": "તમે", "hi-IN": "आप", "kn-IN": "ನೀವು", "ml-IN": "നിങ്ങൾ",
+RESPECT = {"bn-IN": "তুমি", "gu-IN": "તમે", "hi-IN": "आप", "kn-IN": "ನೀವು", "ml-IN": "നിങ്ങൾ",
            "mr-IN": "तुम्ही", "od-IN": "ଆପଣ", "pa-IN": "ਤੁਸੀਂ", "ta-IN": "நீங்க", "te-IN": "మీరు"}
 MONTHS = "|".join(filter(None, (*calendar.month_name, *calendar.month_abbr)))
+# The mother's parents and the father's, with the word that 105B at times uses by mistake.
+GRANDPARENTS = {"nani": ("नानी", "दादी"), "dadi": ("दादी", "नानी"), "nana": ("नाना", "दादा"), "dada": ("दादा", "नाना")}
 
 # Each Bulbul voice is made for one language. There is no Punjabi woman's voice yet, so a Hindi one speaks it.
 VOICES = {
@@ -278,7 +280,7 @@ def translate_checked(key, text, source, target, scene, what="voice note", gende
     best, sure, spoken = "", 0, source in VOICE_LANGUAGES and target in VOICE_LANGUAGES
     if spoken:
         try:
-            for temperature, enough in ((0, SURE), (0.6, MAYBE)):
+            for temperature, enough in ((0, SURE), (0.3, MAYBE)):
                 words = _translate_105b(key, text, target, scene, what, temperature)
                 score = same_meaning(key, text, words, target)
                 if score is None:
@@ -320,10 +322,12 @@ def _translate_105b(key, text, target, scene, what, temperature):
 def same_meaning(key, text, translated, target):
     """How sure it is that a translation says the same, from 0 to 1, or None if Prism doesn't answer.
 
-    Prism compares the meaning, and code finds lost numbers and words in the wrong script.
+    Prism compares the meaning, and code finds lost numbers, words in the wrong script, added lines, and the wrong
+    grandmother.
     """
     lost = [n for n in numbers(text) - numbers(translated) if n > 12]  # small ones are often said as words
-    in_doubt = lost or wrong_letters(translated, target)
+    in_doubt = (lost or wrong_letters(translated, target) or added_lines(text, translated)
+                or wrong_grandparent(text, translated))
     try:
         sure = decide(key, {"note": text, "translation": translated}, "Does the translation say the same as the note?")
     except (SarvamError, KeyError, TypeError, ValueError) as e:
@@ -335,6 +339,19 @@ def same_meaning(key, text, translated, target):
 def numbers(text):
     """The numbers in a text, in whatever script their digits are."""
     return Counter(int(n) for n in re.findall(r"\d+", re.sub(r"(?<=\d),(?=\d)", "", text)))
+
+
+def added_lines(text, translated):
+    """Whether 105B wrote something before the translation: at times, a heading or its own instructions."""
+    return len(translated) > 2 * len(text) + 40 or (":\n" in translated and ":\n" not in text)
+
+
+def wrong_grandparent(text, translated):
+    """Whether "Nani" became "दादी", the father's mother. Prism lets that pass, but Nani wouldn't."""
+    said = re.findall("[a-z]+", text.lower())
+    # Gujarati and Punjabi letters are in the same order as Hindi's, so this turns them into Hindi ones.
+    hindi = "".join(chr(0x900 + ord(c) % 128) if c >= "\u0900" else c for c in translated)
+    return any(name in said and right not in hindi and wrong in hindi for name, (right, wrong) in GRANDPARENTS.items())
 
 
 def wrong_letters(text, language):
