@@ -1,16 +1,17 @@
 /* Look: the blue Indian inland letter card. */
-:root{--paper:#cfe3f1;--sheet:#eaf4fb;--ink:#16325c;--soft:#48638a;--line:#8fb2d1;--stamp:#b3261e;--white:#fff}
+:root{--paper:#cfe3f1;--sheet:#eaf4fb;--ink:#16325c;--soft:#48638a;--line:#8fb2d1;--stamp:#b3261e;--white:#fff;--small:16px;--text:18px;--big:22px}
+.larger{--small:20px;--text:23px;--big:29px}
 *{box-sizing:border-box}
-body{margin:0;background:var(--paper);color:var(--ink);font:400 18px/1.5 "Anek Latin","Anek Devanagari","Anek Tamil","Anek Telugu","Anek Bangla","Anek Gujarati","Anek Gurmukhi","Anek Kannada","Anek Malayalam","Anek Odia","Nirmala UI",system-ui,sans-serif}
-header,main,#demo{max-width:680px;margin:0 auto;padding:0 20px}
+body{margin:0;background:var(--paper);color:var(--ink);font:400 var(--text)/1.5 "Anek Latin","Anek Devanagari","Anek Tamil","Anek Telugu","Anek Bangla","Anek Gujarati","Anek Gurmukhi","Anek Kannada","Anek Malayalam","Anek Odia","Nirmala UI",system-ui,sans-serif}
+header,main,footer,#demo{max-width:680px;margin:0 auto;padding:0 20px}
 header{display:flex;align-items:baseline;justify-content:space-between;gap:16px;padding-top:22px;padding-bottom:12px;border-bottom:2px solid var(--ink)}
-header span{color:var(--soft);font-size:16px}
+header span{color:var(--soft);font-size:var(--small);margin-right:auto}
 button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer}
 .brand{background:none;border:0;padding:0;font-size:28px;font-weight:750;line-height:1.1}
-main{padding-top:24px;padding-bottom:80px}
+main{padding-top:24px;padding-bottom:40px}
 h1{font-size:34px;line-height:1.12;font-weight:750;margin:0 0 8px;text-wrap:balance}
-h2{font-size:21px;font-weight:600;margin:32px 0 10px}
+h2{font-size:var(--big);font-weight:600;margin:32px 0 10px}
 p{margin:0 0 12px}
 .soft{color:var(--soft)}
 a{color:inherit}
@@ -22,17 +23,18 @@ a{color:inherit}
 .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 form{display:grid;gap:16px}
 label{display:grid;gap:4px;font-weight:600}
-label small{font-weight:400;color:var(--soft);font-size:16px}
+label small{font-weight:400;color:var(--soft);font-size:var(--small)}
 input,select,textarea{background:var(--white);border:1px solid var(--soft);border-radius:4px;padding:10px 12px;width:100%;min-height:46px;font-weight:400}
 .people{list-style:none;margin:20px 0;padding:0;display:grid;gap:12px}
 .person{width:100%;text-align:left;display:grid;grid-template-columns:1fr auto;gap:4px 16px;align-items:start}
 .person:hover{background:var(--white)}
-.person strong{font-size:22px;font-weight:600;line-height:1.2}
+.person strong{font-size:var(--big);font-weight:600;line-height:1.2}
 .person .ask{grid-column:1/-1;border-top:1px dashed var(--line);padding-top:8px;margin-top:6px}
-.mark{color:var(--stamp);border:2px solid var(--stamp);border-radius:999px;padding:2px 12px;font-weight:600;font-size:16px;white-space:nowrap}
+.mark{color:var(--stamp);border:2px solid var(--stamp);border-radius:999px;padding:2px 12px;font-weight:600;font-size:var(--small);white-space:nowrap}
 .mark.ok{color:var(--soft);border-color:var(--line)}
 .talk{text-align:center;padding:26px 18px}
-.mic{width:116px;height:116px;border-radius:50%;border:0;padding:6px;background:var(--stamp);color:var(--white);font-weight:600;line-height:1.15;overflow-wrap:anywhere}
+.mic{width:116px;max-width:100%;aspect-ratio:1;border-radius:50%;border:0;padding:6px;background:var(--stamp);color:var(--white);font-weight:600;line-height:1.15;overflow-wrap:anywhere}
+.larger .mic{width:140px}
 .mic.on{box-shadow:0 0 0 calc(var(--level,0)*26px + 6px) rgba(179,38,30,.25)}
 .mic.them{background:var(--ink)}
 .mic.them.on{box-shadow:0 0 0 calc(var(--level,0)*26px + 6px) rgba(22,50,92,.25)}
@@ -40,12 +42,13 @@ input,select,textarea{background:var(--white);border:1px solid var(--soft);borde
 .talk p{margin:14px 0 0}
 .asks{list-style:none;padding:0;margin:0}
 .asks li{display:flex;gap:12px;justify-content:space-between;align-items:center;padding:10px 0;border-bottom:1px dashed var(--line)}
-.asks button,.link{background:none;border:0;text-decoration:underline;padding:8px 0;white-space:nowrap}
+.asks button,.link{background:none;border:0;text-decoration:underline;padding:8px 0;text-align:left}
+.asks button,header .link{white-space:nowrap}
 .note{margin-bottom:12px}
 .note.sent{background:var(--white)}
-.note .who{display:flex;justify-content:space-between;gap:12px;color:var(--soft);font-size:16px}
+.note .who{display:flex;justify-content:space-between;gap:12px;color:var(--soft);font-size:var(--small)}
 .note time{white-space:nowrap}
-.note .main{font-size:22px;line-height:1.4;margin:6px 0;overflow-wrap:anywhere}
+.note .main{font-size:var(--big);line-height:1.4;margin:6px 0;overflow-wrap:anywhere}
 .note audio{width:100%;margin:8px 0}
 .warn{color:var(--stamp)}
 .ideas{display:grid;gap:8px;margin-top:14px;text-align:left}
@@ -54,7 +57,7 @@ input,select,textarea{background:var(--white);border:1px solid var(--soft);borde
 @media(max-width:480px){header span{display:none}h1{font-size:29px}}
 .latest{margin-top:14px}
 .say{border-left:3px solid var(--stamp);padding-left:12px}
-#demo{margin:12px auto 0;color:var(--soft);font-size:16px}
+#demo{margin:12px auto 0;color:var(--soft);font-size:var(--small)}
 #demo[hidden]{display:none}
 fieldset{border:0;margin:0;padding:0;display:grid;gap:8px}
 legend{font-weight:600;padding:0;margin-bottom:4px}
@@ -63,10 +66,10 @@ legend{font-weight:600;padding:0;margin-bottom:4px}
 .choice input{width:20px;height:20px;min-height:0;margin:3px 0 0;flex:none;accent-color:var(--ink)}
 .choice span{display:grid}
 .mark.urgent{background:var(--stamp);color:var(--white)}
-p .link{padding:0;white-space:normal;color:inherit}
+p .link{padding:0;color:inherit}
 .links{justify-content:center;gap:0 20px}
 .samples{margin-top:12px}
-.turns{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.turns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .turns p{margin:8px 0 0;color:var(--soft)}
 .row.end{margin-top:28px}
 .row.urgent{margin:8px 0 12px}
@@ -76,3 +79,8 @@ p .link{padding:0;white-space:normal;color:inherit}
 .offer p{margin:4px 0 12px}
 .note img{display:block;max-width:100%;max-height:340px;border-radius:4px;margin:10px 0}
 .typed{gap:10px;margin-top:14px;justify-items:start}
+footer{padding-bottom:80px;font-size:var(--small)}
+summary{color:var(--soft);cursor:pointer;padding:8px 0;border-top:1px dashed var(--line)}
+dl{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;margin:8px 0 0}
+dt{font-weight:600}
+dd{margin:0;color:var(--soft)}

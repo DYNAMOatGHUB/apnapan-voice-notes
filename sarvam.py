@@ -260,25 +260,33 @@ def chat_json(key, system, user, schema):
     raise problem
 
 
-def translate(key, text, source, target, scene, what="voice note", gender=None):
+def translate(*args, **kwargs):
+    """The same message in another language. See translate_checked."""
+    return translate_checked(*args, **kwargs)[0]
+
+
+def translate_checked(key, text, source, target, scene, what="voice note", gender=None):
     """The same message in another language, in words that people use at home. The scene says who speaks to whom.
 
     Sarvam 105B translates, and Prism compares the meaning. When Prism has doubts, 105B tries once more, and then
-    Sarvam Translate does. The translation that Prism is most sure about is used.
+    Sarvam Translate does. The translation that Prism is most sure about is used. Also returns how sure that is,
+    from 0 to 1, or None if nothing compared the meaning.
     """
     if source == target:
-        return text
+        return text, None
     text = re.sub(rf"\b(\d+)(st|nd|rd|th)(?= (of )?({MONTHS})\b)", r"\1", text)  # or 105B keeps "3rd January" as it is
-    best, sure = "", 0
-    if source in VOICE_LANGUAGES and target in VOICE_LANGUAGES:
+    best, sure, spoken = "", 0, source in VOICE_LANGUAGES and target in VOICE_LANGUAGES
+    if spoken:
         try:
             for temperature, enough in ((0, SURE), (0.6, MAYBE)):
                 words = _translate_105b(key, text, target, scene, what, temperature)
-                score = _same_meaning(key, text, words, target)
+                score = same_meaning(key, text, words, target)
+                if score is None:
+                    return words, None
                 if score > sure:
                     best, sure = words, score
                 if sure >= enough:
-                    return best
+                    return best, sure
         except SarvamError as e:
             if e.status in (401, 402, 403):  # the key or its credits, so another model would fail too
                 raise
@@ -291,8 +299,9 @@ def translate(key, text, source, target, scene, what="voice note", gender=None):
     except SarvamError:
         if not best:
             raise
-        return best
-    return best if best and sure >= _same_meaning(key, text, other, target) else other
+        return best, sure
+    score = same_meaning(key, text, other, target) if spoken else None
+    return (best, sure) if best and sure >= (score or 0) else (other, score)
 
 
 def _translate_105b(key, text, target, scene, what, temperature):
@@ -308,16 +317,19 @@ def _translate_105b(key, text, target, scene, what, temperature):
         {"role": "user", "content": text}], temperature=temperature)
 
 
-def _same_meaning(key, text, translated, target):
-    """How sure it is that a translation says the same, from 0 to 1. Prism compares them, and code finds slips."""
+def same_meaning(key, text, translated, target):
+    """How sure it is that a translation says the same, from 0 to 1, or None if Prism doesn't answer.
+
+    Prism compares the meaning, and code finds lost numbers and words in the wrong script.
+    """
     lost = [n for n in numbers(text) - numbers(translated) if n > 12]  # small ones are often said as words
     in_doubt = lost or wrong_letters(translated, target)
     try:
         sure = decide(key, {"note": text, "translation": translated}, "Does the translation say the same as the note?")
     except (SarvamError, KeyError, TypeError, ValueError) as e:
         print("The meaning could not be compared:", e)
-        sure = SURE
-    return min(sure, 0.5) if in_doubt else sure
+        sure = None
+    return min(1 if sure is None else sure, 0.5) if in_doubt else sure
 
 
 def numbers(text):

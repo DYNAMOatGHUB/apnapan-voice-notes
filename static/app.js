@@ -35,6 +35,8 @@ async function api(path, body) {
     throw new Error(["localhost", "127.0.0.1"].includes(location.hostname) ? "The app is not running. Start it again with: python app.py"
       : "The demo can't be reached. Check your internet connection and try again.");
   }
+  const tries = res.headers.get("X-Tries-Left"); // only from the public demo
+  if (tries) document.getElementById("tries").textContent = tries === "1" ? "1 try" : `${tries} tries`;
   const data = await res.json().catch(() => null);
   if (!res.ok || !data) throw new Error(data?.error || "The app did not answer properly. Reload the page and try again.");
   return data;
@@ -317,6 +319,8 @@ function noteCard(n, p) {
     n.say && el("p", { className: "say" }, el("strong", {}, "Say it yourself: "), n.say),
     n.original !== n.translated && el("p", { className: "soft" }, sent ? "You said: " : "In their words: ", n.original),
     n.back && el("p", { className: "soft" }, `${p.name} ${n.audio ? "hears" : "reads"}, translated back: `, n.back),
+    n.sure != null && (n.sure < 0.75 ? el("p", { className: "warn" }, "This may not say the same. Read it translated back before you share it.")
+      : el("p", { className: "soft" }, `Sarvam Prism is ${Math.min(99, Math.round(n.sure * 100))}% sure that it says the same.`)),
     n.warning && el("p", { className: "warn" }, n.warning),
     sent && el("button", { className: "btn plain", onclick: () => share(n, p).catch((e) => say(e.message)) }, n.audio ? "Share voice note" : "Share message"));
 }
@@ -452,6 +456,17 @@ function render() {
 }
 function goHome() { stopRecording(true); voice.pause(); openId = live = spoken = null; if (state) render(); }
 document.getElementById("home").addEventListener("click", goHome);
+
+// The size of the text is remembered on this device, unless the browser blocks that.
+const larger = document.getElementById("larger");
+function setLarger(on) {
+  document.documentElement.classList.toggle("larger", on);
+  larger.textContent = on ? "Smaller text" : "Larger text";
+  try { localStorage.larger = on ? "yes" : ""; } catch {}
+}
+larger.addEventListener("click", () => setLarger(!document.documentElement.classList.contains("larger")));
+try { setLarger(localStorage.larger === "yes"); } catch {}
+
 api("/api/state").then((s) => {
   state = s;
   openId = state.people.find((p) => p.demo && !p.notes.length)?.id ?? null; // a new visitor of the public demo

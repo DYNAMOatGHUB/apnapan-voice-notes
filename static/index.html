@@ -12,9 +12,25 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<header><button id="home" class="brand">Apnapan</button><span>Your voice, in their language</span></header>
-<p id="demo" hidden>This is a public demo, so don't share anything private. Notes are deleted after a day without use. <a href="https://github.com/DYNAMOatGHUB/apnapan-voice-notes">Get the code</a></p>
+<header><button id="home" class="brand">Apnapan</button><span>Your voice, in their language</span><button id="larger" class="link">Larger text</button></header>
+<p id="demo" hidden>This is a public demo, so don't share anything private. You have <span id="tries"></span> left today, and your notes are deleted after a day without use. <a href="https://github.com/DYNAMOatGHUB/apnapan-voice-notes">Get the code</a></p>
 <main id="app" aria-live="polite"></main>
+<footer>
+<details>
+<summary>How Apnapan uses Sarvam</summary>
+<dl>
+<dt>Sarvam 105B</dt><dd>translates the way people talk at home</dd>
+<dt>Prism</dt><dd>checks that a translation says the same, and notices when to call today</dd>
+<dt>Dictate</dt><dd>turns your voice note into clean text, without the “um”</dd>
+<dt>Saaras</dt><dd>hears the replies and the live talk</dd>
+<dt>Bulbul</dt><dd>speaks, with a voice made for each language</dd>
+<dt>Content Studio</dt><dd>speaks in your own voice, if you choose it</dd>
+<dt>Document AI</dt><dd>reads handwritten letters</dd>
+<dt>Token Factory</dt><dd>describes photos and thinks of what to ask, with Gemma 4</dd>
+<dt>Sarvam Translate</dt><dd>adds 12 more languages as text</dd>
+</dl>
+</details>
+</footer>
 <div id="toast" role="alert" hidden></div>
 <script src="/app.js"></script>
 </body>

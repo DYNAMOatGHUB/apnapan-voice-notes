@@ -394,12 +394,32 @@ class AppTest(unittest.TestCase):
         self.ready()
         _, s = self.req("/api/people", {"name": "Dadi", "relation": "Grandmother", "language": "mai-IN"})
         calls.clear()
+        fail["says"] = {"sarvam-105b": "Hi there"}
         status, note = self.req(f"/api/people/{s['people'][1]['id']}/send", {"text": "Hello"})
-        self.assertEqual(status, 200)
+        self.assertEqual((status, note["translated"], note["back"]), (200, "विनम्र अनुवाद", "Hi there"))
         self.assertNotIn("audio", note)
-        self.assertEqual(note["back"], "Back: विनम्र अनुवाद")
-        self.assertEqual(paths(), ["/translate", CHAT_1])
-        self.assertEqual((calls[0][1]["model"], calls[0][1]["mode"]), ("sarvam-translate:v1", "formal"))
+        self.assertEqual(paths(), ["/translate", CHAT_1, PRISM])
+        sent = calls[0][1]
+        self.assertEqual((sent["model"], sent["mode"]), ("sarvam-translate:v1", "formal"))
+        self.assertEqual((sent["input"], sent["source_language_code"], sent["target_language_code"]), ("Hello", "en-IN", "mai-IN"))
+        # Prism compares the words that came back.
+        self.assertEqual(calls[2][1]["state"], {"note": "Hello", "translation": "Hi there"})
+        self.assertEqual(note["sure"], 0.95)
+        fail["same"] = {"Hi there": 0.4}  # the page then shows a warning
+        _, note = self.req(f"/api/people/{s['people'][1]['id']}/send", {"text": "Hello"})
+        self.assertEqual(note["sure"], 0.4)
+
+    def test_note_says_how_sure_the_check_is(self):
+        pid = self.ready()
+        polite = "विनम्र अनुवाद"
+        for failure, sure in (({}, 0.95),
+                              ({"same": {"अनुवाद": 0.4, polite: 0.6}}, 0.6),  # the page then shows a warning
+                              ({"sarvam-105b": 503}, 0.95),  # Sarvam Translate's words are checked too
+                              ({PRISM: 503}, None)):  # nothing compared the meaning, so the page doesn't say that it's right
+            fail.clear()
+            fail.update(failure)
+            status, note = self.req(f"/api/people/{pid}/send", {"text": "Hello"})
+            self.assertEqual((status, note.get("sure")), (200, sure), failure)
 
     def test_letter_is_read_translated_and_followed_up(self):
         pid = self.ready()
@@ -553,7 +573,15 @@ class AppTest(unittest.TestCase):
             cookie = r.headers["Set-Cookie"]
             self.assertIn("HttpOnly; Secure; SameSite=Lax", cookie)
         head = {"Cookie": cookie.split(";")[0], "Host": "apnapan.example", "Origin": "https://apnapan.example"}
-        return lambda path, body=None: self.req(path, body, head)
+
+        def visitor(path, body=None):
+            return self.req(path, body, head)
+
+        def tries_left():
+            with urllib.request.urlopen(urllib.request.Request(self.url + "/", headers=head)) as r:
+                return r.headers["X-Tries-Left"]
+        visitor.tries_left = tries_left
+        return visitor
 
     def go_public(self):
         app.PUBLIC = True
@@ -617,13 +645,15 @@ class AppTest(unittest.TestCase):
         self.assertIn("session has ended", self.req("/api/profile", {"name": "x"})[1]["error"])
         pid = self.set_up(one)
         with unittest.mock.patch.multiple(app, VISITOR_LIMIT=2, DAILY_LIMIT=3):
-            for _ in range(2):
+            for left in "1", "0":
                 self.assertEqual(one(f"/api/people/{pid}/send", {"text": "Hello"})[0], 200)
+                self.assertEqual(one.tries_left(), left)
             calls.clear()
             status, out = one(f"/api/people/{pid}/send", {"text": "Hello"})
             self.assertEqual((status, calls), (400, []))
             self.assertIn("your tries", out["error"])
             two = self.public_visitor()
+            self.assertEqual(two.tries_left(), "1")  # of the 3 for everyone together
             pid = self.set_up(two)
             self.assertEqual(two(f"/api/people/{pid}/send", {"text": "Hello"})[0], 200)
             self.assertIn("limit for today", two(f"/api/people/{pid}/send", {"text": "Hello"})[1]["error"])

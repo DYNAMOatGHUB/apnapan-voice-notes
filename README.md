@@ -23,7 +23,7 @@ Many of us grew up in one language while our grandparents speak another. Calls g
 5. **It tells you when to call.** Grandparents say "I slipped, but don't worry" and change the subject. If a reply mentions a fall, an illness or loneliness, even in passing, Apnapan says "Call Nani today". Otherwise, the person you haven't talked to for longest comes first.
 6. **You can say it yourself.** Each message is also written in English letters, so you can learn to say it.
 
-Your relative needs no new app. If you have no reply yet, try the sample ones on each person's page. You can change the languages there too.
+Your relative needs no new app. If you have no reply yet, try the sample ones on each person's page. You can change the languages there too. **Larger text**, at the top of the page, makes everything easier to read for older eyes.
 
 ## Sarvam products used
 
@@ -57,7 +57,7 @@ The first screen asks for a Sarvam API key, which you can create on [Indus](http
 
 Render's free plan is enough. Sign in, paste your Sarvam key in the `SARVAM_API_KEY` box, and apply.
 
-Visitors can speak right away, to a made-up grandmother called Nani. Each visitor gets a separate family list, deleted after a day without use. To protect your credits, a visitor can make 30 requests a day, and all visitors together 120. You can change `APNAPAN_VISITOR_LIMIT` and `APNAPAN_DAILY_LIMIT` in Render's settings. The free server sleeps after 15 quiet minutes, and then the next visit takes a minute. To avoid that, the app visits itself every 10 minutes. Remove `APNAPAN_STAY_AWAKE` to let it sleep.
+Visitors can speak right away, to a made-up grandmother called Nani. Each visitor gets a separate family list, deleted after a day without use. To protect your credits, a visitor can make 30 requests a day, and all visitors together 120. The page shows how many tries are left. You can change `APNAPAN_VISITOR_LIMIT` and `APNAPAN_DAILY_LIMIT` in Render's settings. The free server sleeps after 15 quiet minutes, and then the next visit takes a minute. To avoid that, the app visits itself every 10 minutes. Remove `APNAPAN_STAY_AWAKE` to let it sleep.
 
 ## How it works
 
@@ -74,7 +74,7 @@ translator: Sarvam 105B -> Prism: "Does the translation say the same as the note
             in doubt -> Sarvam 105B once more -> still in doubt -> Sarvam Translate
 ```
 
-A wrong day or a wrong dose matters more than a clumsy sentence, so every voice note is checked before anyone hears it. Prism compares the meaning, and code looks for lost numbers and words left in English. You also see the message translated back.
+A wrong day or a wrong dose matters more than a clumsy sentence, so every voice note is checked before anyone hears it. Prism compares the meaning, and code looks for lost numbers and words left in English. You also see the message translated back, and how sure Prism is. If it has doubts, Apnapan tells you.
 
 ## How well it works
 
@@ -83,6 +83,7 @@ We sent 160 everyday notes through it with the real Sarvam: 16 notes about doses
 - Sarvam 105B's first translation passed the check 151 times. Eight more passed on the second try. One of those had turned "My exam is on Monday" into "Your paper is on Sunday". The last one went to Sarvam Translate.
 - A translation and its check usually take less than half a second together.
 - To test the check itself, we changed one detail of a note, such as a day, a dose or who does what, and kept the translation. Prism noticed 88 of 95 such mistakes. It can miss one, so read the message translated back before you share it.
+- The 12 languages without a voice go through Sarvam Translate, and Prism compares the message translated back. We tried one note: "Did you take your medicine today? I'm coming to see you on Sunday." In Manipuri, "Sunday" came back as "the 10th", and in Kashmiri and Santali, "take" came back as "give". Prism was at most 29% sure of these three and at least 97% sure of the other nine, so the page shows a warning for exactly those three. Sarvam Translate can't be told who a message is for, so "I miss you" in Urdu still uses the familiar "you".
 - For "Call today", we wrote 40 new replies in 9 languages. Prism noticed 19 of the 20 where someone plays a problem down, such as "I fell down the stairs yesterday, but don't worry". It marked 1 of the 20 ordinary ones by mistake: a back that hurt a little after gardening.
 
 ## Privacy and safety

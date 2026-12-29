@@ -119,6 +119,14 @@ def api_key():
     return ""
 
 
+def tries_left():
+    """How many more actions the public demo allows today: for this visitor, and for all visitors together."""
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    if usage["day"] != today:
+        usage.update(day=today, total=0, visitors={})
+    return VISITOR_LIMIT - usage["visitors"].get(folder().name, 0), DAILY_LIMIT - usage["total"]
+
+
 def need_key():
     """The Sarvam key for one action. In a public demo, this also counts the action."""
     key = api_key()
@@ -126,18 +134,15 @@ def need_key():
         raise BadRequest("Add your Sarvam API key first.")
     if PUBLIC:
         with lock:
-            today, visitor = time.strftime("%Y-%m-%d", time.gmtime()), folder().name
-            if usage["day"] != today:
-                usage.update(day=today, total=0, visitors={})
-            used = usage["visitors"].get(visitor, 0)
-            if used >= VISITOR_LIMIT:
+            own, everyone = tries_left()
+            if own <= 0:
                 raise BadRequest("You've used all your tries on this demo for today. "
                                  "To keep going, run Apnapan on your computer with your own Sarvam key.")
-            if usage["total"] >= DAILY_LIMIT:
+            if everyone <= 0:
                 raise BadRequest("This demo has reached its limit for today. Try again tomorrow, "
                                  "or run Apnapan on your computer with your own Sarvam key.")
             usage["total"] += 1
-            usage["visitors"][visitor] = used + 1
+            usage["visitors"][folder().name] = VISITOR_LIMIT - own + 1
     return key
 
 
@@ -296,8 +301,11 @@ def send_note(pid, body):
     key = need_key()
     text = typed or my_words(key, wavs, me, person)
     language = person["language"]
-    translated = sarvam.translate(key, text, me["language"], language, my_scene(me, person), gender=me["voice"])
+    translated, sure = sarvam.translate_checked(key, text, me["language"], language, my_scene(me, person),
+                                                gender=me["voice"])
     note = {"kind": "sent", "original": text, "translated": translated, "language": language}
+    if sure is not None:
+        note["sure"] = round(sure, 2)
     extras = {}
     with ThreadPoolExecutor() as pool:  # these don't have to wait for the voice
         if language != me["language"]:
@@ -311,6 +319,11 @@ def send_note(pid, body):
             note[name] = extra.result()
         except (SarvamError, KeyError) as e:  # the voice note matters more
             print(f"No '{name}' this time:", e)
+    if "back" in note and language not in VOICE_LANGUAGES:
+        # Prism finds every translation into these languages right, but it notices when the words that came back differ.
+        sure = sarvam.same_meaning(key, text, note["back"], me["language"])
+        if sure is not None:
+            note["sure"] = round(sure, 2)
     return add_note(pid, note)
 
 
@@ -659,6 +672,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        if PUBLIC:
+            with lock:
+                self.send_header("X-Tries-Left", str(max(0, min(tries_left()))))
         if self.cookie:
             self.send_header("Set-Cookie", f"visitor={self.cookie}; Path=/; Max-Age={KEEP_SECONDS}; "
                                            "HttpOnly; Secure; SameSite=Lax")
